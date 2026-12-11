@@ -1,0 +1,107 @@
+// Thin Airtable REST client. Runs only inside Netlify Functions.
+// The token never leaves the server.
+
+export const T = {
+  parcels: "tbl95ljz29pzmCOYU",
+  owners: "tblG2XwXNuby6fU8W",
+  buyers: "tbllhqenJ3Flre8mE",
+  matches: "tbln9LL0Fe0iKDLQu",
+  outreach: "tblEKarT8JFwGYO5G",
+  sources: "tblzpEHQgHBlzSlpO",
+  counties: "tblaH6TliweNqHd9x",
+  scanlog: "tblYeq0eM468QV6Mc",
+} as const;
+
+export class ConfigError extends Error {}
+
+function env() {
+  const token = process.env.AIRTABLE_TOKEN;
+  const base = process.env.AIRTABLE_BASE_ID;
+  if (!token || !base) throw new ConfigError("Airtable is not connected yet");
+  return { token, base };
+}
+
+export type Rec = { id: string; createdTime?: string; fields: Record<string, any> };
+
+let lastCall = 0;
+async function throttle() {
+  // Airtable allows 5 requests/sec per base. Keep a small gap.
+  const wait = lastCall + 220 - Date.now();
+  if (wait > 0) await new Promise((r) => setTimeout(r, wait));
+  lastCall = Date.now();
+}
+
+async function call(path: string, init: RequestInit = {}): Promise<any> {
+  const { token, base } = env();
+  for (let attempt = 0; attempt < 3; attempt++) {
+    await throttle();
+    const res = await fetch(`https://api.airtable.com/v0/${base}/${path}`, {
+      ...init,
+      headers: {
+        Authorization: `Bearer ${token}`,
+        "Content-Type": "application/json",
+        ...(init.headers || {}),
+      },
+    });
+    if (res.status === 429) {
+      await new Promise((r) => setTimeout(r, 1100));
+      continue;
+    }
+    const body = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      const msg = body?.error?.message || body?.error?.type || res.statusText;
+      throw new Error(`Airtable ${res.status}: ${msg}`);
+    }
+    return body;
+  }
+  throw new Error("Airtable is busy, try again in a moment");
+}
+
+export async function list(
+  table: string,
+  opts: { formula?: string; fields?: string[]; sort?: { field: string; direction?: "asc" | "desc" }[]; max?: number } = {},
+): Promise<Rec[]> {
+  const out: Rec[] = [];
+  let offset: string | undefined;
+  const max = opts.max ?? 2000;
+  do {
+    const p = new URLSearchParams();
+    if (opts.formula) p.set("filterByFormula", opts.formula);
+    opts.fields?.forEach((f) => p.append("fields[]", f));
+    opts.sort?.forEach((s, i) => {
+      p.set(`sort[${i}][field]`, s.field);
+      p.set(`sort[${i}][direction]`, s.direction || "asc");
+    });
+    p.set("pageSize", "100");
+    if (offset) p.set("offset", offset);
+    const body = await call(`${table}?${p.toString()}`);
+    out.push(...(body.records || []));
+    offset = body.offset;
+  } while (offset && out.length < max);
+  return out;
+}
+
+export async function get(table: string, id: string): Promise<Rec> {
+  return call(`${table}/${encodeURIComponent(id)}`);
+}
+
+export async function update(table: string, id: string, fields: Record<string, any>): Promise<Rec> {
+  const body = await call(table, {
+    method: "PATCH",
+    body: JSON.stringify({ records: [{ id, fields }], typecast: true }),
+  });
+  return body.records[0];
+}
+
+export async function create(table: string, fields: Record<string, any>): Promise<Rec> {
+  const body = await call(table, {
+    method: "POST",
+    body: JSON.stringify({ records: [{ fields }], typecast: true }),
+  });
+  return body.records[0];
+}
+
+// Escape a string for use inside an Airtable formula string literal.
+export function q(s: string) {
+  return `'${String(s).replace(/\\/g, "\\\\").replace(/'/g, "\\'")}'`;
+}

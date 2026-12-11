@@ -1,0 +1,540 @@
+import {
+  login, logout, getUser, handleAuthCallback, acceptInvite,
+  requestPasswordRecovery, updateUser, refreshSession,
+} from "@netlify/identity";
+import { RULES, TRACKS, VOICEMAIL, DISCOVERY, OBJECTIONS, trackKey, fill } from "./scripts.js";
+
+// ---------- tiny DOM helpers (all text goes through textContent: no HTML injection)
+function h(tag, attrs = {}, ...kids) {
+  const el = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs || {})) {
+    if (v == null || v === false) continue;
+    if (k === "class") el.className = v;
+    else if (k.startsWith("on") && typeof v === "function") el.addEventListener(k.slice(2), v);
+    else if (k === "value") el.value = v;
+    else if (k === "checked") el.checked = !!v;
+    else el.setAttribute(k, v === true ? "" : v);
+  }
+  for (const kid of kids.flat(Infinity)) {
+    if (kid == null || kid === false) continue;
+    el.append(kid instanceof Node ? kid : document.createTextNode(String(kid)));
+  }
+  return el;
+}
+const $app = () => document.getElementById("app");
+function mount(...nodes) { const a = $app(); a.replaceChildren(...nodes); window.scrollTo(0, 0); }
+
+// ---------- state
+const S = { user: null, role: null, company: "[Company]", callback: "[callback number]", missing: [] };
+
+// ---------- API
+async function api(path, opts = {}) {
+  const res = await fetch(`/api/${path}`, {
+    method: opts.method || "GET",
+    headers: opts.body ? { "Content-Type": "application/json" } : {},
+    body: opts.body ? JSON.stringify(opts.body) : undefined,
+    credentials: "same-origin",
+  });
+  const data = await res.json().catch(() => ({}));
+  if (res.status === 401) { await refreshSession().catch(() => null); }
+  if (!res.ok) { const e = new Error(data.error || `Error ${res.status}`); e.setup = data.setup; throw e; }
+  return data;
+}
+
+// ---------- formatting
+const fmtMoney = (n) => (n == null || n === "" ? "-" : "$" + Number(n).toLocaleString("en-US", { maximumFractionDigits: 0 }));
+const fmtNum = (n, d = 0) => (n == null || n === "" ? "-" : Number(n).toLocaleString("en-US", { maximumFractionDigits: d }));
+const arr = (v) => (Array.isArray(v) ? v : v == null ? [] : [v]);
+const first = (v) => arr(v)[0] ?? "";
+const pct = (v) => (v == null || v === "" ? "-" : Math.round(Number(v) * 100) + "%");
+function clockText() {
+  const o = { hour: "numeric", minute: "2-digit" };
+  const et = new Date().toLocaleTimeString("en-US", { ...o, timeZone: "America/New_York" });
+  const mnl = new Date().toLocaleTimeString("en-US", { ...o, timeZone: "Asia/Manila" });
+  return `Eastern ${et} · Manila ${mnl}`;
+}
+function etHour() { return Number(new Intl.DateTimeFormat("en-US", { hour: "numeric", hourCycle: "h23", timeZone: "America/New_York" }).format(new Date())); }
+
+function toast(msg, kind = "ok") {
+  const t = h("div", { class: `toast ${kind}` }, msg);
+  document.body.append(t);
+  setTimeout(() => t.remove(), 3500);
+}
+function errorBox(err) {
+  if (err.setup) return setupScreen();
+  return h("div", { class: "card error" }, h("strong", {}, "Something went wrong. "), err.message || String(err));
+}
+const loading = () => h("div", { class: "loading" }, "Loading…");
+
+// ---------- layout
+function nav() {
+  const items = S.role === "manager"
+    ? [["#/dashboard", "Dashboard"], ["#/queue", "Dial Queue"], ["#/hot", "Hot Leads"], ["#/leads", "Leads"],
+       ["#/owners", "Owners"], ["#/buyers", "Buyers"], ["#/sources", "Lead Sources"], ["#/scripts", "Scripts"], ["#/users", "Users"]]
+    : [["#/queue", "Dial Queue"], ["#/scripts", "Scripts & rules"]];
+  const here = location.hash.split("?")[0] || "#/";
+  return h("nav", { class: "nav" }, items.map(([href, label]) =>
+    h("a", { href, class: here.startsWith(href) ? "active" : "" }, label)));
+}
+function shell(title, ...content) {
+  return h("div", { class: "shell" },
+    h("header", { class: "top" },
+      h("div", { class: "brand" }, h("span", { class: "leaf" }, "❦"), " ", S.company),
+      h("div", { class: "clock", id: "clock" }, clockText()),
+      h("div", { class: "who" }, S.user?.email || "", " ",
+        h("button", { class: "link", onclick: async () => { await logout().catch(() => null); location.hash = "#/"; location.reload(); } }, "Log out"))),
+    nav(),
+    h("main", { class: "main" }, h("h1", {}, title), ...content));
+}
+setInterval(() => { const c = document.getElementById("clock"); if (c) c.textContent = clockText(); }, 30000);
+
+// ---------- auth screens
+function loginScreen(msg) {
+  const email = h("input", { type: "email", placeholder: "Email", autocomplete: "username", required: true });
+  const pass = h("input", { type: "password", placeholder: "Password", autocomplete: "current-password", required: true });
+  const err = h("div", { class: "form-error" }, msg || "");
+  const form = h("form", {
+    class: "card auth", onsubmit: async (e) => {
+      e.preventDefault(); err.textContent = "";
+      try { await login(email.value.trim(), pass.value); await boot(); }
+      catch (x) { err.textContent = x?.message?.includes("Identity") ? "Logins aren't switched on yet. The owner needs to enable Identity in Netlify." : "Email or password is incorrect."; }
+    },
+  },
+    h("h1", {}, S.company),
+    h("p", { class: "muted" }, "Land acquisition team login"),
+    email, pass, h("button", { class: "btn primary", type: "submit" }, "Log in"), err,
+    h("button", {
+      class: "link", type: "button", onclick: async () => {
+        if (!email.value) { err.textContent = "Type your email first, then tap Forgot password."; return; }
+        try { await requestPasswordRecovery(email.value.trim()); err.textContent = "Check your email for a reset link."; }
+        catch (x) { err.textContent = x?.status === 429 ? "Too many requests. Wait 15 minutes and check your inbox." : "Couldn't send the reset email."; }
+      },
+    }, "Forgot password?"),
+    h("p", { class: "muted small" }, "Access is invite-only. Ask the manager for an invite."));
+  mount(h("div", { class: "center" }, form));
+}
+function setPasswordScreen(title, onSet) {
+  const p1 = h("input", { type: "password", placeholder: "New password (8+ characters)", autocomplete: "new-password" });
+  const p2 = h("input", { type: "password", placeholder: "Repeat password", autocomplete: "new-password" });
+  const err = h("div", { class: "form-error" });
+  mount(h("div", { class: "center" }, h("form", {
+    class: "card auth", onsubmit: async (e) => {
+      e.preventDefault();
+      if (p1.value.length < 8) return (err.textContent = "Use at least 8 characters.");
+      if (p1.value !== p2.value) return (err.textContent = "Passwords don't match.");
+      try { await onSet(p1.value); history.replaceState(null, "", "/"); await boot(); }
+      catch (x) { err.textContent = x?.message || "That link may have expired. Ask the manager for a new one."; }
+    },
+  }, h("h1", {}, title), p1, p2, h("button", { class: "btn primary", type: "submit" }, "Save password"), err)));
+}
+function setupScreen() {
+  const labels = {
+    AIRTABLE_TOKEN: "Airtable access token (secret)", AIRTABLE_BASE_ID: "Airtable base ID",
+    MANAGER_EMAIL: "Manager email", COMPANY_NAME: "Company name", CALLBACK_NUMBER: "Callback number",
+  };
+  return h("div", { class: "card warn" },
+    h("h2", {}, "Finish setup"),
+    h("p", {}, "The app is running but isn't connected to Airtable yet. In Netlify, open this project → Project configuration → Environment variables, add what's missing, then redeploy:"),
+    h("ul", {}, (S.missing.length ? S.missing : ["AIRTABLE_TOKEN"]).map((k) => h("li", {}, h("code", {}, k), " - ", labels[k] || k))));
+}
+
+// ---------- CALLER: Dial Queue
+let queueCache = [];
+async function queueView() {
+  mount(shell("Dial Queue", loading()));
+  let data;
+  try { data = await api("queue"); } catch (e) { return mount(shell("Dial Queue", errorBox(e))); }
+  queueCache = data.records;
+  if (!queueCache.length) {
+    const hr = etHour();
+    const why = hr < 8 || hr >= 21
+      ? `Calling hours are 8:00am to 9:00pm Eastern (the owner's time). It's ${clockText()}. The queue opens at 8:00am Eastern.`
+      : "No leads are ready right now. New leads appear when the manager releases them or when a callback comes due.";
+    return mount(shell("Dial Queue", h("div", { class: "card empty" }, h("h2", {}, "Nothing to call"), h("p", {}, why),
+      h("button", { class: "btn", onclick: queueView }, "Refresh"))));
+  }
+  renderLead(0);
+}
+function renderLead(i) {
+  const r = queueCache[i]; if (!r) return queueView();
+  const f = r.fields;
+  const k = trackKey(f["Script Track"]); const T = TRACKS[k];
+  const ctx = { company: S.company, callback: S.callback, county: f["County"], acres: f["Acres"], owner: first(f["Owner Name (lookup)"]) };
+  const phone = first(f["Owner Phone"]);
+  const outcome = { v: "" };
+  const next = h("input", { type: "date", class: "date" });
+  const notes = h("textarea", { rows: 3, placeholder: "What did they say? Heir names, best time to call, anything about the land." });
+  const err = h("div", { class: "form-error" });
+  const outs = [
+    ["No answer / voicemail", "No answer"], ["Call back later", "Call back"], ["Interested - send to manager", "Interested ★"],
+    ["Not interested", "Not interested"], ["Wrong number", "Wrong number"], ["Asked not to be called", "Do not call"],
+  ];
+  const btns = outs.map(([val, label]) => h("button", {
+    type: "button", class: `out ${val.startsWith("Asked") ? "stop" : val.startsWith("Interested") ? "go" : ""}`,
+    onclick: (e) => { outcome.v = val; btns.forEach((b) => b.classList.remove("on")); e.currentTarget.classList.add("on"); },
+  }, label));
+  const submit = async (e) => {
+    e.preventDefault(); err.textContent = "";
+    if (!outcome.v) return (err.textContent = "Pick what happened on the call.");
+    if (outcome.v === "Call back later" && !next.value) return (err.textContent = "Set the callback date the owner gave you.");
+    e.submitter && (e.submitter.disabled = true);
+    try {
+      await api(`call/${r.id}`, { method: "POST", body: { outcome: outcome.v, nextDate: next.value || undefined, notes: notes.value } });
+      toast(outcome.v === "Asked not to be called" ? "Removed from calling for good." : "Call logged.");
+      queueCache.splice(i, 1);
+      queueCache.length ? renderLead(Math.min(i, queueCache.length - 1)) : queueView();
+    } catch (x) { err.textContent = x.message; e.submitter && (e.submitter.disabled = false); }
+  };
+  mount(shell("Dial Queue",
+    h("p", { class: "muted" }, `${queueCache.length} lead${queueCache.length === 1 ? "" : "s"} ready · lead ${i + 1} of ${queueCache.length}`),
+    h("div", { class: "card lead" },
+      h("div", { class: "badge track-" + k }, `Script ${k}: ${T.name}`),
+      h("h2", {}, first(f["Owner Name (lookup)"]) || "Owner"),
+      h("p", { class: "summary" }, f["Caller Summary"] || ""),
+      phone ? h("a", { class: "btn call", href: `tel:${String(phone).replace(/[^\d+]/g, "")}` }, `📞 Call ${phone}`) : h("p", { class: "form-error" }, "No phone on file"),
+      h("div", { class: "meta" },
+        h("span", {}, `Attempts: ${f["Call Attempts"] || 0}`),
+        f["Last Call Outcome"] ? h("span", {}, `Last: ${f["Last Call Outcome"]} (${f["Last Call Date"] || ""})`) : null),
+      f["Caller Notes"] ? h("details", { open: true }, h("summary", {}, "Notes from earlier calls"), h("pre", { class: "notes" }, f["Caller Notes"])) : null),
+    h("div", { class: "card script" },
+      h("h3", {}, "Say this"),
+      h("p", { class: "opener" }, fill(T.opener, ctx)),
+      h("ul", {}, T.notes.map((n) => h("li", {}, fill(n, ctx)))),
+      h("details", {}, h("summary", {}, "Voicemail"), h("p", {}, fill(VOICEMAIL, ctx))),
+      h("details", {}, h("summary", {}, "Discovery questions"), h("ol", {}, DISCOVERY.map((d) => h("li", {}, d)))),
+      h("details", {}, h("summary", {}, "If they ask…"), h("dl", {}, OBJECTIONS.map(([qq, a]) => [h("dt", {}, qq), h("dd", {}, fill(a, ctx))])))),
+    h("form", { class: "card log", onsubmit: submit },
+      h("h3", {}, "Log this call"),
+      h("div", { class: "outs" }, btns),
+      h("label", {}, "Next call date ", h("span", { class: "muted small" }, "(blank = 2 business days for no answer)"), next),
+      notes,
+      h("div", { class: "row" },
+        h("button", { class: "btn primary", type: "submit" }, "Save & next lead"),
+        queueCache.length > 1 ? h("button", { class: "btn", type: "button", onclick: () => renderLead((i + 1) % queueCache.length) }, "Skip for now") : null),
+      err),
+    h("div", { class: "card" }, h("h3", {}, "Queue"),
+      h("ol", { class: "qlist" }, queueCache.map((q, j) => h("li", { class: j === i ? "here" : "" },
+        h("button", { class: "link", onclick: () => renderLead(j) }, `${first(q.fields["Owner Name (lookup)"]) || "Owner"} · ${q.fields["Caller Summary"] || ""}`)))))));
+}
+
+function scriptsView() {
+  const ctx = { company: S.company, callback: S.callback };
+  mount(shell("Scripts & rules",
+    h("div", { class: "card" }, h("h2", {}, "Rules (every call)"), h("ol", {}, RULES.map((r) => h("li", {}, r)))),
+    Object.entries(TRACKS).map(([k, t]) => h("div", { class: "card" },
+      h("div", { class: "badge track-" + k }, `Script ${k}`), h("h2", {}, t.name),
+      h("p", { class: "opener" }, fill(t.opener, ctx)), h("ul", {}, t.notes.map((n) => h("li", {}, fill(n, ctx)))))),
+    h("div", { class: "card" }, h("h2", {}, "Voicemail"), h("p", {}, fill(VOICEMAIL, ctx))),
+    h("div", { class: "card" }, h("h2", {}, "Discovery questions"), h("ol", {}, DISCOVERY.map((d) => h("li", {}, d)))),
+    h("div", { class: "card" }, h("h2", {}, "Common questions"), h("dl", {}, OBJECTIONS.map(([qq, a]) => [h("dt", {}, qq), h("dd", {}, fill(a, ctx))])))));
+}
+
+// ---------- MANAGER
+let parcelsCache = null;
+async function loadParcels(force) {
+  if (!parcelsCache || force) parcelsCache = (await api("parcels")).records;
+  return parcelsCache;
+}
+function bars(title, counts) {
+  const max = Math.max(1, ...Object.values(counts));
+  return h("div", { class: "card" }, h("h3", {}, title),
+    Object.entries(counts).sort((a, b) => b[1] - a[1]).map(([k, v]) =>
+      h("div", { class: "bar" }, h("span", { class: "bl" }, k || "(blank)"),
+        h("span", { class: "bt" }, h("span", { class: "bf", style: `width:${(v / max) * 100}%` })), h("span", { class: "bv" }, v))));
+}
+function countBy(recs, fn) { const c = {}; for (const r of recs) for (const k of arr(fn(r))) c[k] = (c[k] || 0) + 1; return c; }
+
+async function dashboardView() {
+  mount(shell("Dashboard", loading()));
+  let recs; try { recs = await loadParcels(true); } catch (e) { return mount(shell("Dashboard", errorBox(e))); }
+  const county = h("select", {}, h("option", { value: "" }, "All counties"), [...new Set(recs.map((r) => r.fields.County).filter(Boolean))].sort().map((c) => h("option", { value: c }, c)));
+  const status = h("select", {}, h("option", { value: "" }, "All stages"), [...new Set(recs.map((r) => r.fields.Status).filter(Boolean))].map((c) => h("option", { value: c }, c)));
+  const body = h("div");
+  const draw = () => {
+    const R = recs.filter((r) => (!county.value || r.fields.County === county.value) && (!status.value || r.fields.Status === status.value));
+    const F = (r) => r.fields;
+    const tiles = [
+      ["Total leads", R.length],
+      ["Ready to call now", R.filter((r) => F(r)["Dial Status"] === "READY").length],
+      ["Hot leads", R.filter((r) => F(r)["Last Call Outcome"] === "Interested - send to manager").length],
+      ["CLT candidates (70+)", R.filter((r) => Number(F(r)["CLT Score (0-100)"]) >= 70).length],
+      ["Blocked by DNC", R.filter((r) => String(F(r)["Dial Status"] || "").includes("BLOCKED")).length],
+      ["Total acres", fmtNum(R.reduce((s, r) => s + (Number(F(r).Acres) || 0), 0), 1)],
+    ];
+    body.replaceChildren(
+      h("div", { class: "tiles" }, tiles.map(([l, v]) => h("div", { class: "tile" }, h("div", { class: "tv" }, v), h("div", { class: "tl" }, l)))),
+      h("div", { class: "grid2" },
+        bars("By dial status", countBy(R, (r) => F(r)["Dial Status"])),
+        bars("By stage", countBy(R, (r) => F(r).Status)),
+        bars("By county", countBy(R, (r) => F(r).County)),
+        bars("Lead signals", countBy(R, (r) => F(r)["Lead Signals"]))),
+      h("div", { class: "card" }, h("h3", {}, "Top leads by priority"), leadTable(R.slice(0, 15))));
+  };
+  county.onchange = status.onchange = draw; draw();
+  mount(shell("Dashboard", h("div", { class: "filters" }, county, status, h("button", { class: "btn", onclick: dashboardView }, "Refresh")), body));
+}
+
+function leadTable(R) {
+  return h("div", { class: "tablewrap" }, h("table", {},
+    h("thead", {}, h("tr", {}, ["Parcel", "Dial status", "Priority", "CLT", "Stage", "Acres", "Discount", "Owner"].map((c) => h("th", {}, c)))),
+    h("tbody", {}, R.map((r) => { const f = r.fields; return h("tr", { onclick: () => (location.hash = `#/lead/${r.id}`) },
+      h("td", {}, f["Parcel Label"] || "(no label)"), h("td", {}, h("span", { class: "pill " + pillClass(f["Dial Status"]) }, f["Dial Status"] || "")),
+      h("td", {}, f["Call Priority"] ?? ""), h("td", {}, f["CLT Score (0-100)"] ?? ""), h("td", {}, f.Status || ""),
+      h("td", {}, fmtNum(f.Acres, 1)), h("td", {}, f["Discount % vs Market"] != null ? f["Discount % vs Market"] + "%" : "-"),
+      h("td", {}, first(f["Owner Name (lookup)"]))); }))));
+}
+function pillClass(s) { s = String(s || ""); return s === "READY" ? "green" : s.includes("BLOCKED") ? "red" : s.startsWith("Done - Interested") ? "gold" : "grey"; }
+
+async function leadsView() {
+  mount(shell("Leads", loading()));
+  let recs; try { recs = await loadParcels(true); } catch (e) { return mount(shell("Leads", errorBox(e))); }
+  const search = h("input", { type: "search", placeholder: "Search label, county, owner, APN…" });
+  const status = h("select", {}, h("option", { value: "" }, "All stages"), [...new Set(recs.map((r) => r.fields.Status).filter(Boolean))].map((c) => h("option", { value: c }, c)));
+  const out = h("div");
+  const draw = () => {
+    const s = search.value.toLowerCase();
+    out.replaceChildren(leadTable(recs.filter((r) => {
+      const f = r.fields;
+      const hay = [f["Parcel Label"], f.County, f.State, f["APN / Parcel ID"], first(f["Owner Name (lookup)"])].join(" ").toLowerCase();
+      return (!s || hay.includes(s)) && (!status.value || f.Status === status.value);
+    })));
+  };
+  search.oninput = status.onchange = draw; draw();
+  mount(shell("Leads", h("div", { class: "filters" }, search, status, h("a", { class: "btn primary", href: "#/new" }, "+ New lead")), out));
+}
+
+// Field editor definitions for the lead detail page
+const OPTS = {
+  Status: ["New lead", "Researching", "Ready to contact", "Contacted", "Negotiating", "Under contract", "Assigned to buyer", "Acquired for CLT", "Dead / pass"],
+  "Exit Path": ["Undecided", "Keep for CLT", "Assign contract"],
+  "Forest Type": ["Old growth / mature native", "Mixed native hardwood", "Native conifer", "Second growth recovering", "Plantation / monoculture", "Cleared / field", "Unknown"],
+  Terrain: ["Flat", "Gentle slope", "Steep", "Mixed"],
+  "Last Call Outcome": ["No answer / voicemail", "Wrong number", "Not interested", "Call back later", "Interested - send to manager", "Asked not to be called"],
+  "Lead Signals": ["Pre-foreclosure", "Pre-probate", "Probate / heirs", "Tax delinquent", "Tax lien / deed sale", "Absentee owner", "Out-of-state owner", "Long-held (20+ yrs)", "Code violation", "Expired listing", "Landlocked / hard access", "For sale by owner"],
+  "Owner Type": ["Individual", "Heirs / estate", "LLC / company", "Trust", "Unknown"],
+  "Contact Status": ["Not contacted", "Letter sent", "Called", "Responded", "Interested", "Not interested", "Do not contact"],
+  "DNC Status": ["Not checked", "Clear", "On DNC list", "Litigator flag"],
+  "Phone Source": ["Paid skip trace", "Public record", "Owner provided"],
+};
+const GROUPS = [
+  ["Overview", [["Parcel Label", "text"], ["Status", "select"], ["Exit Path", "select"], ["State", "text"], ["County", "text"], ["APN / Parcel ID", "text"], ["Location / Address", "text"], ["Acres", "number"], ["Est. Market Value", "number"], ["Target Offer", "number"], ["Source URL", "url"], ["Date Found", "date"], ["Notes", "textarea"]]],
+  ["Lead signals", [["Lead Signals", "multi"]]],
+  ["Land trust (forest) fit", [["Forest Type", "select"], ["Canopy Cover %", "percent"], ["Water Present", "check"], ["Adjacent to Protected Land", "check"], ["Gathering Site Potential", "rating"], ["CLT Forest Quality (1-5)", "rating"], ["Legal Road Access", "check"]]],
+  ["Developer fit", [["Zoning", "text"], ["Utilities Nearby", "check"], ["Road Frontage (ft)", "number"], ["Flood Zone", "check"], ["Subdividable", "check"], ["Buildable / Perc OK", "check"], ["Terrain", "select"]]],
+  ["Contract", [["Contract Price", "number"], ["Assignment Fee Target", "number"], ["Contract Assignable", "check"], ["Contract Expiration", "date"]]],
+  ["Calling", [["Assigned Caller", "text"], ["Call Attempts", "number"], ["Last Call Date", "date"], ["Last Call Outcome", "select"], ["Next Call Date", "date"], ["Caller Notes", "textarea"]]],
+];
+function input(name, type, value, opts) {
+  const o = opts || OPTS[name] || [];
+  switch (type) {
+    case "select": return h("select", { name }, h("option", { value: "" }, "-"), o.map((x) => h("option", { value: x, selected: x === value ? true : null }, x)));
+    case "multi": return h("div", { class: "chips", "data-name": name }, o.map((x) => h("label", { class: "chip" }, h("input", { type: "checkbox", value: x, checked: arr(value).includes(x) }), x)));
+    case "check": return h("input", { type: "checkbox", name, checked: !!value });
+    case "textarea": return h("textarea", { name, rows: 3, value: value ?? "" });
+    case "rating": return h("select", { name }, h("option", { value: "" }, "-"), [1, 2, 3, 4, 5].map((n) => h("option", { value: n, selected: Number(value) === n ? true : null }, "★".repeat(n))));
+    case "percent": return h("input", { type: "number", name, min: 0, max: 100, step: 1, value: value == null ? "" : Math.round(value * 100), "data-percent": "1" });
+    default: return h("input", { type: type === "url" ? "url" : type, name, value: value ?? "", step: type === "number" ? "any" : null });
+  }
+}
+function readForm(form, fields) {
+  const out = {};
+  for (const [name, type] of fields) {
+    if (type === "multi") { out[name] = [...form.querySelectorAll(`[data-name="${CSS.escape(name)}"] input:checked`)].map((c) => c.value); continue; }
+    const el = form.querySelector(`[name="${CSS.escape(name)}"]`); if (!el) continue;
+    if (type === "check") out[name] = el.checked;
+    else if (type === "number" || type === "rating") out[name] = el.value === "" ? null : Number(el.value);
+    else if (type === "percent") out[name] = el.value === "" ? null : Number(el.value) / 100;
+    else out[name] = el.value === "" ? null : el.value;
+  }
+  return out;
+}
+
+async function leadView(id) {
+  mount(shell("Lead", loading()));
+  let data; try { data = await api(`parcels/${id}`); } catch (e) { return mount(shell("Lead", errorBox(e))); }
+  const f = data.record.fields; const owner = data.owners[0];
+  const all = GROUPS.flatMap(([, fs]) => fs);
+  const err = h("div", { class: "form-error" });
+  const form = h("form", {
+    onsubmit: async (e) => {
+      e.preventDefault(); err.textContent = "";
+      try { await api(`parcels/${id}`, { method: "PATCH", body: readForm(form, all) }); parcelsCache = null; toast("Saved."); leadView(id); }
+      catch (x) { err.textContent = x.message; }
+    },
+  },
+    GROUPS.map(([title, fs]) => h("fieldset", { class: "card" }, h("legend", {}, title),
+      fs.map(([name, type]) => h("label", { class: type === "multi" || type === "textarea" ? "wide" : "" }, h("span", {}, name), input(name, type, f[name]))))),
+    h("div", { class: "sticky" }, h("button", { class: "btn primary", type: "submit" }, "Save changes"), err));
+  const quick = ["Researching", "Ready to contact", "Negotiating", "Under contract", "Assigned to buyer", "Acquired for CLT", "Dead / pass"].map((s) =>
+    h("button", { class: "btn small" + (f.Status === s ? " on" : ""), onclick: async () => { await api(`parcels/${id}`, { method: "PATCH", body: { Status: s } }); parcelsCache = null; toast(`Status: ${s}`); leadView(id); } }, s));
+  mount(shell(f["Parcel Label"] || "Lead",
+    h("div", { class: "card scores" },
+      h("div", {}, h("b", {}, "Dial status: "), h("span", { class: "pill " + pillClass(f["Dial Status"]) }, f["Dial Status"] || "")),
+      h("div", {}, h("b", {}, "Priority: "), f["Call Priority"] ?? "-", " · ", h("b", {}, "CLT score: "), f["CLT Score (0-100)"] ?? "-", " · ",
+        h("b", {}, "Discount: "), f["Discount % vs Market"] != null ? f["Discount % vs Market"] + "%" : "-", " · ", h("b", {}, "Offer $/acre: "), fmtMoney(f["Offer Price per Acre"])),
+      h("div", {}, h("b", {}, "Script: "), f["Script Track"] || "-"),
+      h("div", { class: "row wrap" }, quick)),
+    owner ? ownerCard(owner, () => leadView(id)) : h("div", { class: "card warn" }, "No owner linked. Add one from the Owners page or when creating a lead."),
+    form));
+}
+
+function ownerCard(o, after) {
+  const f = o.fields;
+  const fields = [["Owner Name", "text"], ["Owner Type", "select"], ["Phone", "tel"], ["Email", "email"], ["Mailing Address", "text"], ["Phone Source", "select"], ["DNC Status", "select"], ["Opted Out", "check"], ["Contact Status", "select"], ["Motivation Notes", "textarea"]];
+  const err = h("div", { class: "form-error" });
+  const form = h("form", {
+    class: "card", onsubmit: async (e) => {
+      e.preventDefault();
+      try { await api(`owners/${o.id}`, { method: "PATCH", body: readForm(form, fields) }); parcelsCache = null; toast("Owner saved."); after && after(); }
+      catch (x) { err.textContent = x.message; }
+    },
+  }, h("h3", {}, "Owner"),
+    h("p", { class: "note" }, "Only owners with DNC Status = Clear can reach the Dial Queue. Set Clear only after checking the number against the Do Not Call Registry."),
+    h("div", { class: "formgrid" }, fields.map(([name, type]) => h("label", { class: type === "textarea" ? "wide" : "" }, h("span", {}, name), input(name, type, f[name])))),
+    h("button", { class: "btn", type: "submit" }, "Save owner"), err);
+  return form;
+}
+
+function newLeadView() {
+  const pFields = [["Parcel Label", "text"], ["State", "text"], ["County", "text"], ["APN / Parcel ID", "text"], ["Location / Address", "text"], ["Acres", "number"], ["Est. Market Value", "number"], ["Target Offer", "number"], ["Source URL", "url"], ["Lead Signals", "multi"], ["Notes", "textarea"]];
+  const oFields = [["Owner Name", "text"], ["Owner Type", "select"], ["Mailing Address", "text"], ["Phone", "tel"], ["Phone Source", "select"]];
+  const err = h("div", { class: "form-error" });
+  const form = h("form", {
+    onsubmit: async (e) => {
+      e.preventDefault(); err.textContent = "";
+      const parcel = readForm(form, pFields); const owner = readForm(form, oFields);
+      if (!parcel["Parcel Label"]) return (err.textContent = "Give the parcel a label.");
+      try { const r = await api("parcels", { method: "POST", body: { parcel, owner: owner["Owner Name"] ? owner : null } }); parcelsCache = null; toast("Lead added."); location.hash = `#/lead/${r.record.id}`; }
+      catch (x) { err.textContent = x.message; }
+    },
+  },
+    h("fieldset", { class: "card" }, h("legend", {}, "Parcel"), pFields.map(([n, t]) => h("label", { class: t === "multi" || t === "textarea" ? "wide" : "" }, h("span", {}, n), input(n, t, n === "State" ? "NC" : null)))),
+    h("fieldset", { class: "card" }, h("legend", {}, "Owner (optional)"), h("p", { class: "note" }, "New owners start as DNC \"Not checked\" and can't be called until you mark them Clear."),
+      oFields.map(([n, t]) => h("label", {}, h("span", {}, n), input(n, t, null)))),
+    h("div", { class: "sticky" }, h("button", { class: "btn primary", type: "submit" }, "Add lead"), err));
+  mount(shell("New lead", form));
+}
+
+async function hotView() {
+  mount(shell("Hot Leads", loading()));
+  let recs; try { recs = await loadParcels(true); } catch (e) { return mount(shell("Hot Leads", errorBox(e))); }
+  const hot = recs.filter((r) => r.fields["Last Call Outcome"] === "Interested - send to manager")
+    .sort((a, b) => String(b.fields["Last Call Date"] || "").localeCompare(String(a.fields["Last Call Date"] || "")));
+  mount(shell("Hot Leads",
+    h("p", { class: "muted" }, "Owners your callers marked interested. Call them within one business day."),
+    hot.length ? hot.map((r) => { const f = r.fields; return h("div", { class: "card hot" },
+      h("h2", {}, h("a", { href: `#/lead/${r.id}` }, f["Parcel Label"] || "Lead")),
+      h("p", {}, h("b", {}, first(f["Owner Name (lookup)"]) || "Owner"), " · ", first(f["Owner Phone"]) || "no phone", " · ", f["Caller Summary"] || ""),
+      h("p", {}, "Market ", fmtMoney(f["Est. Market Value"]), " · Target offer ", fmtMoney(f["Target Offer"]), " · Discount ", f["Discount % vs Market"] != null ? f["Discount % vs Market"] + "%" : "-", " · CLT score ", f["CLT Score (0-100)"] ?? "-", " · Exit ", f["Exit Path"] || "-"),
+      f["Caller Notes"] ? h("pre", { class: "notes" }, f["Caller Notes"]) : null,
+      h("div", { class: "row" },
+        h("button", { class: "btn primary", onclick: async () => { await api(`parcels/${r.id}`, { method: "PATCH", body: { Status: "Negotiating" } }); toast("Moved to Negotiating."); hotView(); } }, "Start negotiating"),
+        h("a", { class: "btn", href: `#/lead/${r.id}` }, "Open lead"))); })
+      : h("div", { class: "card empty" }, "No hot leads yet.")));
+}
+
+async function ownersView() {
+  mount(shell("Owners", loading()));
+  let recs; try { recs = (await api("owners")).records; } catch (e) { return mount(shell("Owners", errorBox(e))); }
+  const search = h("input", { type: "search", placeholder: "Search owners…" });
+  const list = h("div");
+  const draw = () => {
+    const s = search.value.toLowerCase();
+    list.replaceChildren(...recs.filter((r) => !s || JSON.stringify(r.fields).toLowerCase().includes(s)).map((o) =>
+      h("details", { class: "card" }, h("summary", {}, `${o.fields["Owner Name"] || "(no name)"} · DNC: ${o.fields["DNC Status"] || "Not checked"}${o.fields["Opted Out"] ? " · OPTED OUT" : ""}`),
+        ownerCard(o, ownersView))));
+  };
+  search.oninput = draw; draw();
+  mount(shell("Owners", h("p", { class: "note" }, "Only DNC Status = Clear can be dialed. Opted-out owners are never called again."), h("div", { class: "filters" }, search), list));
+}
+
+async function buyersView() {
+  mount(shell("Buyers & matches", loading()));
+  let buyers, matches, parcels;
+  try { [buyers, matches, parcels] = await Promise.all([api("buyers").then((d) => d.records), api("matches").then((d) => d.records), loadParcels()]); }
+  catch (e) { return mount(shell("Buyers & matches", errorBox(e))); }
+  const byType = {}; for (const b of buyers) (byType[b.fields["Buyer Type"] || "Other"] ||= []).push(b);
+  const pSel = h("select", {}, h("option", { value: "" }, "Pick a parcel"), parcels.map((p) => h("option", { value: p.id }, p.fields["Parcel Label"] || p.id)));
+  const bSel = h("select", {}, h("option", { value: "" }, "Pick a buyer"), buyers.map((b) => h("option", { value: b.id }, `${b.fields["Buyer Name"]} (${b.fields["Buyer Type"] || ""})`)));
+  const err = h("div", { class: "form-error" });
+  mount(shell("Buyers & matches",
+    h("div", { class: "card" }, h("h3", {}, "Match a parcel to a buyer"), h("div", { class: "filters" }, pSel, bSel,
+      h("button", { class: "btn primary", onclick: async () => { try { await api("matches", { method: "POST", body: { parcelId: pSel.value, buyerId: bSel.value } }); toast("Match created."); buyersView(); } catch (x) { err.textContent = x.message; } } }, "Create match")), err),
+    h("div", { class: "card" }, h("h3", {}, "Matches"), matches.length ? h("div", { class: "tablewrap" }, h("table", {},
+      h("thead", {}, h("tr", {}, ["Match", "Fit", "Status"].map((c) => h("th", {}, c)))),
+      h("tbody", {}, matches.map((m) => h("tr", {}, h("td", {}, m.fields.Match || ""), h("td", {}, m.fields["Size/Price Fit"] || ""),
+        h("td", {}, h("select", { onchange: async (e) => { await api(`matches/${m.id}`, { method: "PATCH", body: { "Match Status": e.target.value } }); toast("Updated."); } },
+          ["Candidate", "Sent to buyer", "Interested", "Passed", "Assigned"].map((s) => h("option", { value: s, selected: m.fields["Match Status"] === s ? true : null }, s))))))))) : h("p", { class: "muted" }, "No matches yet.")),
+    Object.entries(byType).map(([type, list]) => h("div", { class: "card" }, h("h3", {}, type),
+      h("ul", {}, list.map((b) => h("li", {}, h("b", {}, b.fields["Buyer Name"]), ` · ${fmtNum(b.fields["Min Acres"])}-${b.fields["Max Acres"] ? fmtNum(b.fields["Max Acres"]) : "any"} acres`,
+        b.fields["Max Price per Acre"] ? ` · max ${fmtMoney(b.fields["Max Price per Acre"])}/acre` : "", b.fields["Buy Box Notes"] ? h("div", { class: "muted small" }, b.fields["Buy Box Notes"]) : null)))))));
+}
+
+async function sourcesView() {
+  mount(shell("Lead Sources", loading()));
+  let src, log; try { [src, log] = await Promise.all([api("sources").then((d) => d.records), api("scanlog").then((d) => d.records)]); }
+  catch (e) { return mount(shell("Lead Sources", errorBox(e))); }
+  const order = { "Needs manual pull": 0, Partial: 1 };
+  src.sort((a, b) => (order[a.fields["Last Scan Result"]] ?? 5) - (order[b.fields["Last Scan Result"]] ?? 5));
+  mount(shell("Lead Sources",
+    h("div", { class: "card" }, h("h3", {}, "Weekly scan log"), log.length ? log.map((l) => h("details", { class: "logrow" },
+      h("summary", {}, `${l.fields.Run || l.fields["Run Date"]} · ${l.fields["New Leads Added"] ?? 0} new leads · ${l.fields["Sources Needing Manual Pull"] ?? 0} manual pulls`,
+        h("label", { class: "inline", onclick: (e) => e.stopPropagation() }, h("input", { type: "checkbox", checked: !!l.fields["Manual Pulls Done"], onchange: async (e) => { await api(`scanlog/${l.id}`, { method: "PATCH", body: { done: e.target.checked } }); toast("Saved."); } }), " done")),
+      l.fields.Summary ? h("p", {}, l.fields.Summary) : null,
+      l.fields["Manual Pulls To Do"] ? h("pre", { class: "notes" }, l.fields["Manual Pulls To Do"]) : null)) : h("p", { class: "muted" }, "No scans yet. The weekly scan runs Monday mornings.")),
+    src.map((s) => { const f = s.fields; return h("div", { class: "card src " + (f["Last Scan Result"] === "Needs manual pull" ? "warn" : "") },
+      h("div", { class: "row space" }, h("h3", {}, f["Source Name"]), f["Last Scan Result"] ? h("span", { class: "pill " + (f["Last Scan Result"] === "Needs manual pull" ? "red" : f["Last Scan Result"] === "Pulled automatically" ? "green" : "grey") }, f["Last Scan Result"]) : null),
+      h("p", { class: "muted small" }, `${f.County || ""}, ${f.State || ""} · ${f["Source Type"] || ""} · ${f["Scan Cadence"] || ""} · last scanned ${f["Last Scanned"] || "never"}`),
+      f.URL ? h("a", { href: f.URL, target: "_blank", rel: "noopener" }, "Open source ↗") : null,
+      f["Manual Pull Steps"] ? h("details", { open: true }, h("summary", {}, "What you need to do"), h("pre", { class: "notes" }, f["Manual Pull Steps"])) : null,
+      f["Access Notes"] ? h("p", { class: "small" }, f["Access Notes"]) : null); })));
+}
+
+async function usersView() {
+  mount(shell("Users", loading()));
+  let users; try { users = (await api("users")).users; } catch (e) { return mount(shell("Users", errorBox(e))); }
+  mount(shell("Users",
+    h("div", { class: "card note" }, "To add someone: Netlify → this project → Identity → Invite users. They get an email, set a password, and start as a caller. Role changes take effect the next time that person logs in."),
+    h("div", { class: "tablewrap" }, h("table", {}, h("thead", {}, h("tr", {}, ["Email", "Role", "Last login"].map((c) => h("th", {}, c)))),
+      h("tbody", {}, users.map((u) => h("tr", {}, h("td", {}, u.email || ""),
+        h("td", {}, h("select", { onchange: async (e) => { try { const r = await api(`users/${u.id}/role`, { method: "POST", body: { role: e.target.value } }); toast(r.note || "Role updated."); } catch (x) { toast(x.message, "bad"); } } },
+          ["caller", "manager"].map((r) => h("option", { value: r, selected: (u.roles || []).includes(r) ? true : null }, r)))),
+        h("td", {}, u.lastSignInAt ? new Date(u.lastSignInAt).toLocaleString() : u.confirmedAt ? "never" : "invite pending"))))))));
+}
+
+// ---------- router
+async function route() {
+  if (!S.user) return loginScreen();
+  const [path, id] = location.hash.replace(/^#\//, "").split("/");
+  const manager = S.role === "manager";
+  if (S.missing.includes("AIRTABLE_TOKEN") || S.missing.includes("AIRTABLE_BASE_ID")) return mount(shell("Setup", setupScreen()));
+  switch (path) {
+    case "queue": return queueView();
+    case "scripts": return scriptsView();
+    case "dashboard": return manager ? dashboardView() : queueView();
+    case "leads": return manager ? leadsView() : queueView();
+    case "lead": return manager && id ? leadView(id) : queueView();
+    case "new": return manager ? newLeadView() : queueView();
+    case "hot": return manager ? hotView() : queueView();
+    case "owners": return manager ? ownersView() : queueView();
+    case "buyers": return manager ? buyersView() : queueView();
+    case "sources": return manager ? sourcesView() : queueView();
+    case "users": return manager ? usersView() : queueView();
+    default: location.hash = manager ? "#/dashboard" : "#/queue";
+  }
+}
+window.addEventListener("hashchange", () => route());
+
+async function boot() {
+  try {
+    const cb = await handleAuthCallback();
+    if (cb?.type === "invite" && cb.token) return setPasswordScreen("Welcome! Choose your password", (pw) => acceptInvite(cb.token, pw).then(() => null));
+    if (cb?.type === "recovery") return setPasswordScreen("Set a new password", (pw) => updateUser({ password: pw }));
+  } catch (e) { return loginScreen(e?.message?.includes("Identity") ? "Logins aren't switched on yet." : "That link has expired. Ask for a new one."); }
+  S.user = await getUser().catch(() => null);
+  const me = await api("me").catch(() => null);
+  if (me) { S.role = me.role; S.company = me.company; S.callback = me.callback; S.missing = me.missing || []; if (!me.user) S.user = null; }
+  document.title = `${S.company} · Land Desk`;
+  route();
+}
+boot();
