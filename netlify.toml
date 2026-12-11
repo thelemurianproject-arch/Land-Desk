@@ -3,6 +3,14 @@
   publish = "public"
   functions = "netlify/functions"
 
+[build.environment]
+  # Netlify's secret scanner stays ON (it still guards AIRTABLE_TOKEN).
+  # These are not secrets: settings shown in the app, and Airtable table IDs
+  # (table addresses, useless without the token).
+  SECRETS_SCAN_OMIT_KEYS = "AIRTABLE_BASE_ID,MANAGER_EMAIL,COMPANY_NAME,CALLBACK_NUMBER"
+  SECRETS_SCAN_OMIT_PATHS = "README.md,test/**"
+  SECRETS_SCAN_SMART_DETECTION_OMIT_VALUES = "tbl95ljz29pzmCOYU,tblEKarT8JFwGYO5G,tblG2XwXNuby6fU8W,tblYeq0eM468QV6Mc,tblaH6TliweNqHd9x,tbllhqenJ3Flre8mE,tbln9LL0Fe0iKDLQu,tblzpEHQgHBlzSlpO,apptT4OjXUHnRmbNy"
+
 [functions]
   node_bundler = "esbuild"
 
