@@ -110,8 +110,30 @@ function loginScreen(msg) {
         catch (x) { err.textContent = x?.status === 429 ? "Too many requests. Wait 15 minutes and check your inbox." : "Couldn't send the reset email."; }
       },
     }, "Forgot password?"),
-    h("p", { class: "muted small" }, "Access is invite-only. Ask the manager for an invite."));
+    h("p", { class: "muted small" }, "Access is invite-only. Ask the manager for an invite."),
+    inviteBox());
   mount(h("div", { class: "center" }, form));
+}
+// Some email apps drop the "#..." part of links. This lets people paste the link instead.
+const TOKEN_RE = /(invite_token|recovery_token|confirmation_token)=([A-Za-z0-9_\-.]+)/;
+function moveTokenToHash(text) {
+  const m = String(text || "").match(TOKEN_RE);
+  if (!m) return false;
+  history.replaceState(null, "", `/#${m[1]}=${m[2]}`);
+  return true;
+}
+function inviteBox() {
+  const link = h("input", { type: "url", placeholder: "Paste the link from your invite or reset email" });
+  const msg = h("div", { class: "form-error" });
+  return h("details", { class: "invitebox" },
+    h("summary", {}, "Have an invite or reset email? Tap here"),
+    h("p", { class: "small muted" }, "In the email, press and hold the button, choose Copy Link, then paste it below."),
+    link,
+    h("button", { class: "btn", type: "button", onclick: () => {
+      if (!moveTokenToHash(link.value)) { msg.textContent = "That doesn't look like the link from the email. Copy the link from the button in the email and try again."; return; }
+      boot();
+    } }, "Continue"),
+    msg);
 }
 function setPasswordScreen(title, onSet) {
   const p1 = h("input", { type: "password", placeholder: "New password (8+ characters)", autocomplete: "new-password" });
@@ -526,6 +548,8 @@ async function route() {
 window.addEventListener("hashchange", () => route());
 
 async function boot() {
+  // Accept tokens that arrive as ?invite_token=... as well as #invite_token=...
+  if (!location.hash && TOKEN_RE.test(location.search)) moveTokenToHash(location.search);
   try {
     const cb = await handleAuthCallback();
     if (cb?.type === "invite" && cb.token) return setPasswordScreen("Welcome! Choose your password", (pw) => acceptInvite(cb.token, pw).then(() => null));

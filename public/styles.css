@@ -140,3 +140,6 @@ tbody tr:hover { background: var(--sand-2); }
   .main { padding: 0.75rem; }
   .clock { order: 3; width: 100%; }
 }
+
+.invitebox { margin-top: 0.5rem; display: grid; gap: 0.5rem; }
+.invitebox[open] { background: var(--sand-2); border-radius: 10px; padding: 0.6rem; }
