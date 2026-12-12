@@ -1,6 +1,10 @@
 import type { Config, Context } from "@netlify/functions";
 import { getUser, admin } from "@netlify/identity";
-import { T, list, get, update, create, createMany, q, ConfigError } from "../../lib/airtable.mts";
+import { T, list, get, update, create, createMany, updateMany, q, ConfigError } from "../../lib/airtable.mts";
+import {
+  SkipConfigError, SkipApiError, skipConfigured, monthlyLimit, MAX_CREDITS_PER_LEAD,
+  lookup, dncCheck, buildQuery, pickPerson, candidates, decide, otherPhonesText, type Query,
+} from "../../lib/skiptrace.mts";
 import { cleanRow, dupKey, type CleanRow } from "../../lib/importlead.mts";
 import {
   CALLER_READ, PARCEL_EDITABLE, OWNER_EDITABLE, BUYER_EDITABLE,
@@ -123,6 +127,117 @@ export default async (req: Request, _context: Context) => {
       const rec = await create(T.parcels, fields);
       return json({ record: rec });
     }
+
+    // ===== Skip-trace agent (manager only) =====
+    if (resource === "skiptrace") {
+      const etToday = new Date().toLocaleDateString("en-CA", { timeZone: "America/New_York" });
+      const monthUsed = async () => {
+        const logs = await list(T.skiplog, { formula: `DATETIME_FORMAT({Date},'YYYY-MM')='${etToday.slice(0, 7)}'`, fields: ["Credits Used"] });
+        return logs.reduce((s, r) => s + (Number(r.fields["Credits Used"]) || 0), 0);
+      };
+      const ownerIdsWaiting = async () => (await list(T.owners, {
+        formula: `AND({Skip Trace Status}='Clean - needs approval', OR({DNC Status}='Not checked', {DNC Status}=''), NOT({Opted Out}), {Phone}!='')`,
+        fields: ["Owner Name"],
+      })).map((r) => r.id);
+
+      if (id === "status" && method === "GET") {
+        return json({ configured: skipConfigured(), used: await monthUsed(), limit: monthlyLimit(), waiting: (await ownerIdsWaiting()).length, perLead: MAX_CREDITS_PER_LEAD });
+      }
+      if (id === "candidates" && method === "GET") {
+        const owners = await list(T.owners, {
+          formula: `AND({Phone}='', OR({Skip Trace Status}='', {Skip Trace Status}='Not traced'), NOT({Opted Out}))`,
+          fields: ["Owner Name"],
+        });
+        const want = new Set(owners.map((o) => o.id));
+        const parcels = await list(T.parcels, { fields: ["Owner", "APN / Parcel ID", "Status"] });
+        const byOwner = new Map<string, any>();
+        for (const p of parcels) {
+          if (p.fields.Status === "Dead / pass") continue;
+          const oid = (p.fields.Owner || [])[0];
+          if (!oid || !want.has(oid)) continue;
+          const cur = byOwner.get(oid);
+          if (!cur || (!cur.fields["APN / Parcel ID"] && p.fields["APN / Parcel ID"])) byOwner.set(oid, p);
+        }
+        return json({ parcelIds: [...byOwner.values()].map((p) => p.id) });
+      }
+      if (id === "approve" && method === "POST") {
+        const ids = await ownerIdsWaiting();
+        await updateMany(T.owners, ids.map((oid) => ({ id: oid, fields: { "DNC Status": "Clear" } })));
+        return json({ approved: ids.length });
+      }
+      if (!id && method === "POST") {
+        const b = await body(req);
+        const ids: string[] = Array.isArray(b.parcelIds) ? b.parcelIds.filter((x: any) => /^rec[A-Za-z0-9]{14}$/.test(String(x))) : [];
+        if (!ids.length) throw new HttpError(400, "No leads to skip trace");
+        if (ids.length > 10) throw new HttpError(400, "Send at most 10 leads at a time");
+        if (!skipConfigured()) throw new SkipConfigError("Skip tracing is not set up yet. Add TRACERFY_API_KEY in Netlify.");
+        const used = await monthUsed();
+        if (used + ids.length * MAX_CREDITS_PER_LEAD > monthlyLimit()) {
+          throw new HttpError(402, `Monthly skip-trace limit reached (${used} of ${monthlyLimit()} credits used). Raise SKIPTRACE_MONTHLY_CREDITS in Netlify to continue.`);
+        }
+        const idFormula = (xs: string[]) => `OR(${xs.map((x) => `RECORD_ID()='${x}'`).join(",")})`;
+        const parcels = await list(T.parcels, { formula: idFormula(ids) });
+        const ownerIds = [...new Set(parcels.map((p) => (p.fields.Owner || [])[0]).filter(Boolean))] as string[];
+        const owners = ownerIds.length ? await list(T.owners, { formula: idFormula(ownerIds) }) : [];
+        const ownerById = new Map(owners.map((o) => [o.id, o]));
+        const results: any[] = [];
+        const jobs: { parcel: any; owner: any; query: Query }[] = [];
+        const seenOwner = new Set<string>();
+        for (const p of parcels) {
+          const o = ownerById.get((p.fields.Owner || [])[0]);
+          const label = p.fields["Parcel Label"] || p.id;
+          if (!o) { results.push({ parcelId: p.id, label, status: "Skipped", note: "No owner on this lead" }); continue; }
+          if (o.fields["Opted Out"]) { results.push({ parcelId: p.id, label, status: "Skipped", note: "Owner opted out" }); continue; }
+          if (seenOwner.has(o.id)) { results.push({ parcelId: p.id, label, status: "Skipped", note: "Same owner as another lead in this batch" }); continue; }
+          const query = buildQuery(p.fields, o.fields);
+          if (!query) { results.push({ parcelId: p.id, label, status: "Skipped", note: "Needs a parcel ID with county and state, or a full mailing address" }); continue; }
+          seenOwner.add(o.id);
+          jobs.push({ parcel: p, owner: o, query });
+        }
+        let credits = 0, hits = 0;
+        const resps = jobs.length ? await lookup(jobs.map((j) => j.query)) : [];
+        const picks = resps.map((r) => { credits += Number(r?.credits_deducted) || 0; return pickPerson(r); });
+        const checks = await dncCheck(picks.flatMap((pk) => candidates(pk)));
+        for (const c of checks.values()) credits += Number(c?.credits_deducted) || 0;
+        const ownerUpdates: { id: string; fields: Record<string, any> }[] = [];
+        const parcelUpdates: { id: string; fields: Record<string, any> }[] = [];
+        jobs.forEach((j, i) => {
+          const pk = picks[i];
+          const v = decide(pk, checks);
+          if (pk) hits++;
+          const of = j.owner.fields;
+          const f: Record<string, any> = { "Skip Trace Status": v.status, "Skip Trace Date": etToday };
+          if (v.phone) {
+            f.Phone = v.phone;
+            f["Phone Source"] = "Paid skip trace";
+            if (v.dnc) f["DNC Status"] = v.dnc;
+            else if (v.phone !== of.Phone) f["DNC Status"] = "Not checked";
+          }
+          const others = otherPhonesText(pk, v.phone);
+          if (others) f["Other Phones"] = others;
+          if (pk?.emails?.[0]?.email && !of.Email) f.Email = pk.emails[0].email;
+          const m = pk?.person?.mailing_address;
+          if (m?.street && !of["Mailing Address"]) f["Mailing Address"] = [m.street, m.city, [m.state, m.zip].filter(Boolean).join(" ")].filter(Boolean).join(", ");
+          const notes: string[] = [];
+          if (pk?.person?.deceased) notes.push("Skip trace: owner may be deceased.");
+          if (pk?.others?.length) notes.push(`Skip trace also found: ${pk.others.join(", ")}.`);
+          if (notes.length) f["Motivation Notes"] = [of["Motivation Notes"], `${etToday}: ${notes.join(" ")}`].filter(Boolean).join("\n");
+          ownerUpdates.push({ id: j.owner.id, fields: f });
+          if (pk?.person?.deceased) {
+            const sig = new Set<string>(j.parcel.fields["Lead Signals"] || []);
+            if (!sig.has("Probate / heirs")) { sig.add("Probate / heirs"); parcelUpdates.push({ id: j.parcel.id, fields: { "Lead Signals": [...sig] } }); }
+          }
+          results.push({ parcelId: j.parcel.id, label: j.parcel.fields["Parcel Label"] || j.parcel.id, status: v.status, phone: v.phone || "", deceased: !!pk?.person?.deceased });
+        });
+        await updateMany(T.owners, ownerUpdates);
+        await updateMany(T.parcels, parcelUpdates);
+        if (jobs.length) {
+          await create(T.skiplog, { Run: `${etToday} · ${jobs.length} leads`, Date: etToday, "Leads Sent": jobs.length, Hits: hits, "Credits Used": credits, "Run By": user.email || "" });
+        }
+        return json({ results, credits, used: used + credits, limit: monthlyLimit() });
+      }
+    }
+
     // Bulk import: up to 100 rows per request (the browser sends a big file in chunks).
     if (resource === "import" && method === "POST") {
       const input = await body(req);
@@ -259,6 +374,8 @@ export default async (req: Request, _context: Context) => {
   } catch (err: any) {
     if (err instanceof HttpError) return json({ error: err.message }, err.status);
     if (err instanceof ConfigError) return json({ error: err.message, setup: true }, 503);
+    if (err instanceof SkipConfigError) return json({ error: err.message, skipSetup: true }, 503);
+    if (err instanceof SkipApiError) return json({ error: err.message }, err.status);
     console.error(err);
     return json({ error: err?.message || "Something went wrong" }, 500);
   }

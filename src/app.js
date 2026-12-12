@@ -323,7 +323,7 @@ async function leadsView() {
     })));
   };
   search.oninput = status.onchange = draw; draw();
-  mount(shell("Leads", h("div", { class: "filters" }, search, status, h("a", { class: "btn primary", href: "#/new" }, "+ New lead"), h("a", { class: "btn", href: "#/import" }, "⇪ Upload list")), out));
+  mount(shell("Leads", h("div", { class: "filters" }, search, status, h("a", { class: "btn primary", href: "#/new" }, "+ New lead"), h("a", { class: "btn", href: "#/import" }, "⇪ Upload list"), h("a", { class: "btn", href: "#/skiptrace" }, "🔎 Skip trace")), out));
 }
 
 // Field editor definitions for the lead detail page
@@ -397,12 +397,21 @@ async function leadView(id) {
         h("b", {}, "Discount: "), f["Discount % vs Market"] != null ? f["Discount % vs Market"] + "%" : "-", " · ", h("b", {}, "Offer $/acre: "), fmtMoney(f["Offer Price per Acre"])),
       h("div", {}, h("b", {}, "Script: "), f["Script Track"] || "-"),
       h("div", { class: "row wrap" }, quick)),
-    owner ? ownerCard(owner, () => leadView(id)) : h("div", { class: "card warn" }, "No owner linked. Add one from the Owners page or when creating a lead."),
+    owner ? ownerCard(owner, () => leadView(id), id) : h("div", { class: "card warn" }, "No owner linked. Add one from the Owners page or when creating a lead."),
     form));
 }
 
-function ownerCard(o, after) {
+function ownerCard(o, after, parcelId) {
   const f = o.fields;
+  const skipInfo = (f["Skip Trace Status"] || f["Other Phones"]) ? h("div", { class: "note" },
+    f["Skip Trace Status"] ? h("div", {}, h("b", {}, "Skip trace: "), f["Skip Trace Status"], f["Skip Trace Date"] ? ` (${f["Skip Trace Date"]})` : "") : null,
+    f["Other Phones"] ? h("details", {}, h("summary", {}, "Other phones found"), h("pre", { class: "notes" }, f["Other Phones"])) : null) : null;
+  const skipOut = h("div");
+  const skipBtn = parcelId && !f["Opted Out"] ? h("button", { class: "btn", type: "button", onclick: async (e) => {
+    e.currentTarget.disabled = true;
+    await runSkipTrace([parcelId], skipOut);
+    after && after();
+  } }, f["Skip Trace Status"] ? "🔎 Skip trace again" : "🔎 Skip trace this owner") : null;
   const fields = [["Owner Name", "text"], ["Owner Type", "select"], ["Phone", "tel"], ["Email", "email"], ["Mailing Address", "text"], ["Phone Source", "select"], ["DNC Status", "select"], ["Opted Out", "check"], ["Contact Status", "select"], ["Motivation Notes", "textarea"]];
   const err = h("div", { class: "form-error" });
   const form = h("form", {
@@ -414,7 +423,8 @@ function ownerCard(o, after) {
   }, h("h3", {}, "Owner"),
     h("p", { class: "note" }, "Only owners with DNC Status = Clear can reach the Dial Queue. Set Clear only after checking the number against the Do Not Call Registry."),
     h("div", { class: "formgrid" }, fields.map(([name, type]) => h("label", { class: type === "textarea" ? "wide" : "" }, h("span", {}, name), input(name, type, f[name])))),
-    h("button", { class: "btn", type: "submit" }, "Save owner"), err);
+    skipInfo,
+    h("div", { class: "row wrap" }, h("button", { class: "btn", type: "submit" }, "Save owner"), skipBtn), err, skipOut);
   return form;
 }
 
@@ -436,6 +446,90 @@ function newLeadView() {
       oFields.map(([n, t]) => h("label", {}, h("span", {}, n), input(n, t, null)))),
     h("div", { class: "sticky" }, h("button", { class: "btn primary", type: "submit" }, "Add lead"), err));
   mount(shell("New lead", form));
+}
+
+// ---------- Skip-trace agent (manager only)
+async function runSkipTrace(parcelIds, out) {
+  const bar = h("div", { class: "bt" }, h("span", { class: "bf", style: "width:0%" }));
+  const label = h("p", { class: "muted small" }, "Skip tracing…");
+  const err = h("div", { class: "form-error" });
+  out.replaceChildren(bar, label, err);
+  const all = []; let credits = 0, used = 0, limit = 0;
+  for (let i = 0; i < parcelIds.length; i += 10) {
+    try {
+      const r = await api("skiptrace", { method: "POST", body: { parcelIds: parcelIds.slice(i, i + 10) } });
+      all.push(...r.results); credits += r.credits; used = r.used; limit = r.limit;
+    } catch (x) { err.textContent = x.message; break; }
+    const done = Math.min(i + 10, parcelIds.length);
+    bar.firstChild.style.width = `${(done / parcelIds.length) * 100}%`;
+    label.textContent = `${done} of ${parcelIds.length} leads done…`;
+  }
+  parcelsCache = null;
+  const count = (st) => all.filter((r) => r.status === st).length;
+  out.replaceChildren(h("div", { class: "card" },
+    h("h3", {}, `Skip trace finished: ${all.length} leads`),
+    h("ul", {},
+      h("li", {}, `${count("Clean - needs approval")} clean numbers waiting for your approval`),
+      h("li", {}, `${count("DNC flagged")} on a Do Not Call list (blocked)`),
+      h("li", {}, `${count("Litigator")} litigator flags (blocked)`),
+      h("li", {}, `${count("No phone found") + count("No match")} with no number found`),
+      all.some((r) => r.deceased) ? h("li", {}, `${all.filter((r) => r.deceased).length} owners may be deceased (switched to the heirs script)`) : null,
+      count("Skipped") ? h("li", {}, `${count("Skipped")} skipped`) : null),
+    h("p", { class: "muted small" }, `Used ${credits} Tracerfy credits. This month: ${used} of ${limit}.`),
+    all.some((r) => r.status === "Skipped") ? h("details", {}, h("summary", {}, "Why some were skipped"),
+      h("ul", {}, all.filter((r) => r.status === "Skipped").map((r) => h("li", {}, `${r.label}: ${r.note}`)))) : null,
+    err.textContent ? err : null,
+    count("Clean - needs approval") ? h("a", { class: "btn primary", href: "#/owners" }, "Review and approve on Owners") : null));
+}
+
+function approveBanner(after) {
+  const box = h("div");
+  api("skiptrace/status").then((st) => {
+    if (!st.waiting) return;
+    let armed = false;
+    const btn = h("button", { class: "btn primary", type: "button", onclick: async () => {
+      if (!armed) { armed = true; btn.textContent = `Tap again to mark ${st.waiting} numbers Clear`; return; }
+      btn.disabled = true;
+      try { const r = await api("skiptrace/approve", { method: "POST" }); toast(`${r.approved} owners cleared for calling.`); after && after(); }
+      catch (x) { toast(x.message, "bad"); btn.disabled = false; }
+    } }, `Approve ${st.waiting} clean numbers`);
+    box.replaceChildren(h("div", { class: "card" },
+      h("h3", {}, `${st.waiting} skip-traced numbers passed every check`),
+      h("p", {}, "Each one was checked against the national and state Do Not Call lists and the litigator list, and none of them matched. Approving marks them DNC Clear so callers can reach them."),
+      h("p", { class: "muted small" }, "You can also open any owner below and approve them one at a time by setting DNC Status to Clear."),
+      btn));
+  }).catch(() => {});
+  return box;
+}
+
+async function skipTraceView() {
+  mount(shell("Skip trace", loading()));
+  let st, cand;
+  try { [st, cand] = await Promise.all([api("skiptrace/status"), api("skiptrace/candidates")]); }
+  catch (e) { return mount(shell("Skip trace", errorBox(e))); }
+  if (!st.configured) {
+    return mount(shell("Skip trace", h("div", { class: "card warn" },
+      h("h2", {}, "Connect Tracerfy first"),
+      h("ol", {},
+        h("li", {}, "Make an account at tracerfy.com and add some credits."),
+        h("li", {}, "In Tracerfy, find your API key (dashboard or settings) and copy it."),
+        h("li", {}, "In Netlify: your project → Environment variables → Add a variable. Key: TRACERFY_API_KEY. Paste the key as the value and tick Contains secret values."),
+        h("li", {}, "Redeploy (Deploys → Trigger deploy), then come back here.")))));
+  }
+  const n = cand.parcelIds.length;
+  const left = Math.max(0, st.limit - st.used);
+  const canDo = Math.min(n, Math.floor(left / st.perLead));
+  const out = h("div");
+  const go = h("button", { class: "btn primary", type: "button", disabled: canDo ? null : true, onclick: () => { go.disabled = true; runSkipTrace(cand.parcelIds.slice(0, canDo), out); } },
+    canDo ? `Skip trace ${canDo} owners` : "Nothing to skip trace");
+  mount(shell("Skip trace",
+    approveBanner(skipTraceView),
+    h("div", { class: "card" },
+      h("h3", {}, `${n} owners have no phone number yet`),
+      h("p", {}, "The agent looks up each owner (by parcel ID first, then mailing address), saves the best number, and checks it against the national Do Not Call list, the state lists and the litigator list. Flagged numbers are blocked. Clean numbers wait for your approval."),
+      h("p", { class: "muted small" }, `Cost: up to ${st.perLead} Tracerfy credits per owner found, nothing when no one is found. This month: ${st.used} of ${st.limit} credits used.`),
+      n > canDo ? h("p", { class: "note" }, `Your monthly limit covers ${canDo} more owners. To do more, raise SKIPTRACE_MONTHLY_CREDITS in Netlify.`) : null,
+      go, out)));
 }
 
 // ---------- Upload a list of leads (manager only)
@@ -556,11 +650,11 @@ async function ownersView() {
   const draw = () => {
     const s = search.value.toLowerCase();
     list.replaceChildren(...recs.filter((r) => !s || JSON.stringify(r.fields).toLowerCase().includes(s)).map((o) =>
-      h("details", { class: "card" }, h("summary", {}, `${o.fields["Owner Name"] || "(no name)"} · DNC: ${o.fields["DNC Status"] || "Not checked"}${o.fields["Opted Out"] ? " · OPTED OUT" : ""}`),
+      h("details", { class: "card" }, h("summary", {}, `${o.fields["Owner Name"] || "(no name)"} · DNC: ${o.fields["DNC Status"] || "Not checked"}${o.fields["Skip Trace Status"] ? " · " + o.fields["Skip Trace Status"] : ""}${o.fields["Opted Out"] ? " · OPTED OUT" : ""}`),
         ownerCard(o, ownersView))));
   };
   search.oninput = draw; draw();
-  mount(shell("Owners", h("p", { class: "note" }, "Only DNC Status = Clear can be dialed. Opted-out owners are never called again."), h("div", { class: "filters" }, search), list));
+  mount(shell("Owners", approveBanner(ownersView), h("p", { class: "note" }, "Only DNC Status = Clear can be dialed. Opted-out owners are never called again."), h("div", { class: "filters" }, search), list));
 }
 
 async function buyersView() {
@@ -631,6 +725,7 @@ async function route() {
     case "lead": return manager && id ? leadView(id) : queueView();
     case "new": return manager ? newLeadView() : queueView();
     case "import": return manager ? importView() : queueView();
+    case "skiptrace": return manager ? skipTraceView() : queueView();
     case "hot": return manager ? hotView() : queueView();
     case "owners": return manager ? ownersView() : queueView();
     case "buyers": return manager ? buyersView() : queueView();

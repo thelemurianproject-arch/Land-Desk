@@ -10,6 +10,7 @@ export const T = {
   sources: "tblzpEHQgHBlzSlpO",
   counties: "tblaH6TliweNqHd9x",
   scanlog: "tblYeq0eM468QV6Mc",
+  skiplog: "tblWhQs6qC0bMcsUI",
 } as const;
 
 export class ConfigError extends Error {}
@@ -112,6 +113,13 @@ export async function createMany(table: string, rows: Record<string, any>[]): Pr
     out.push(...body.records);
   }
   return out;
+}
+
+// Update many records, 10 per request.
+export async function updateMany(table: string, rows: { id: string; fields: Record<string, any> }[]): Promise<void> {
+  for (let i = 0; i < rows.length; i += 10) {
+    await call(table, { method: "PATCH", body: JSON.stringify({ records: rows.slice(i, i + 10), typecast: true }) });
+  }
 }
 
 // Escape a string for use inside an Airtable formula string literal.

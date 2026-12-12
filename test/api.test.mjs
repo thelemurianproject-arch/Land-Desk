@@ -9,6 +9,7 @@ process.env.AIRTABLE_BASE_ID = "appTEST";
 process.env.MANAGER_EMAIL = "boss@example.com";
 process.env.COMPANY_NAME = "Test Land Co";
 process.env.CALLBACK_NUMBER = "(555) 000-0000";
+process.env.TRACERFY_API_KEY = "tf-test";
 
 const { default: handler } = await import("./.api.bundle.mjs");
 
@@ -26,8 +27,29 @@ function reset() {
     tblG2XwXNuby6fU8W: { recO1: { "Owner Name": "Jane Doe" }, recO2: { "Owner Name": "John Roe" } },
   };
 }
+let tracerfyCalls = [];
+const tracerfyReplies = {
+  "/v1/api/trace/parcel/lookup/": (b) => ({ parcel_id: b.parcel_id, hit: true, credits_deducted: 5, persons: [
+    { full_name: "Jane Doe", property_owner: true, deceased: true, litigator: false,
+      mailing_address: { street: "1 Elm St", city: "Tampa", state: "FL", zip: "33601" },
+      phones: [ { number: "8135550100", type: "Landline", dnc: false, tcpa: false, rank: 1 },
+                { number: "8135550111", type: "Mobile", dnc: false, tcpa: false, rank: 2 },
+                { number: "8135550122", type: "Mobile", dnc: true, tcpa: false, rank: 3 } ],
+      emails: [ { email: "jane@example.com", rank: 1 } ] },
+    { full_name: "John Doe", property_owner: false, phones: [] } ] }),
+  "/v2/api/dnc/lookup/": (b) => {
+    const one = (x) => ({ phone: x.phone, hit: true, national_dnc: x.phone === "8135550111", state_dnc: false, litigator: false, is_clean: x.phone !== "8135550111", credits_deducted: 5 });
+    return Array.isArray(b) ? b.map(one) : one(b);
+  },
+};
 globalThis.fetch = async (url, init = {}) => {
   const u = new URL(url);
+  if (u.hostname === "tracerfy.com") {
+    assert.equal(init.headers.Authorization, "Bearer tf-test");
+    const b = JSON.parse(init.body);
+    tracerfyCalls.push({ path: u.pathname, body: b });
+    return new Response(JSON.stringify(tracerfyReplies[u.pathname](b)), { status: 200 });
+  }
   assert.equal(init.headers.Authorization, "Bearer test-token");
   const [, , , table, id] = u.pathname.split("/");
   const tbl = db[table] || {};
@@ -38,6 +60,8 @@ globalThis.fetch = async (url, init = {}) => {
     const formula = u.searchParams.get("filterByFormula") || "";
     let recs = Object.entries(tbl).map(([rid, f]) => ({ id: rid, fields: { ...f } }));
     if (formula === "{Dial Status}='READY'") recs = recs.filter((r) => r.fields["Dial Status"] === "READY");
+    const ids = [...formula.matchAll(/RECORD_ID\(\)='(rec\w+)'/g)].map((m) => m[1]);
+    if (ids.length) recs = recs.filter((r) => ids.includes(r.id));
     const wanted = u.searchParams.getAll("fields[]");
     if (wanted.length) recs = recs.map((r) => ({ id: r.id, fields: Object.fromEntries(Object.entries(r.fields).filter(([k]) => wanted.includes(k))) }));
     return ok({ records: recs });
@@ -227,4 +251,70 @@ test("import refuses oversized batches", async () => {
   setUser({ id: "u2", email: "boss@example.com", roles: ["manager"] });
   const r = await call("import", { method: "POST", body: { rows: Array.from({ length: 101 }, () => ({ parcel: { County: "X" } })) } });
   assert.equal(r.status, 400);
+});
+
+// ---------- skip-trace agent ----------
+import { splitAddress, splitName, buildQuery, pickPerson, decide } from "../lib/skiptrace.mts";
+
+test("skip-trace helpers", () => {
+  assert.deepEqual(splitAddress("12 Oak Rd, Smithfield, NC 27577"), { address: "12 Oak Rd", city: "Smithfield", state: "NC", zip: "27577" });
+  assert.equal(splitAddress("12 Oak Rd"), null);
+  assert.deepEqual(splitName("SMITH, JOHN A"), { first_name: "JOHN", last_name: "SMITH" });
+  assert.equal(splitName("OAK HOLDINGS LLC"), null);
+  assert.equal(buildQuery({ "APN / Parcel ID": "9", County: "Polk", State: "FL" }, {}).kind, "parcel");
+  assert.equal(buildQuery({}, { "Owner Name": "Ann Lee", "Mailing Address": "1 Elm St, Tampa, FL 33601" }).find_owner, false);
+  assert.equal(buildQuery({ County: "Polk" }, {}), null);
+  const pk = pickPerson({ hit: true, persons: [{ property_owner: true, phones: [{ number: "8135550100", type: "Landline", rank: 1 }, { number: "8135550111", type: "Mobile", rank: 2 }] }] });
+  assert.equal(pk.phones[0].number, "(813) 555-0111"); // mobile first
+  assert.equal(decide(pk, new Map()).status, "DNC flagged"); // unchecked numbers are never treated as clean
+  assert.equal(decide(null, new Map()).status, "No match");
+  const lit = pickPerson({ hit: true, persons: [{ litigator: true, phones: [{ number: "8135550100" }] }] });
+  assert.equal(decide(lit, new Map()).dnc, "Litigator flag");
+});
+
+test("caller cannot skip trace or approve", async () => {
+  setUser({ id: "u1", email: "caller@example.com", roles: ["caller"] });
+  assert.equal((await call("skiptrace", { method: "POST", body: { parcelIds: ["recAAAAAAAAAAAAAA"] } })).status, 403);
+  assert.equal((await call("skiptrace/approve", { method: "POST" })).status, 403);
+});
+
+test("skip trace picks a clean number, blocks nothing it shouldn't, never clears DNC", async () => {
+  setUser({ id: "u2", email: "boss@example.com", roles: ["manager"] });
+  tracerfyCalls = [];
+  db.tbl95ljz29pzmCOYU.recA.State = "FL";
+  db.tbl95ljz29pzmCOYU.recA.Owner = ["recO1AAAAAAAAAAAA"];
+  db.tblG2XwXNuby6fU8W.recO1AAAAAAAAAAAA = { "Owner Name": "Jane Doe", "DNC Status": "Not checked" };
+  db.tbl95ljz29pzmCOYU.recA_id_fix = undefined;
+  // our fake ids need the rec + 14 chars shape
+  db.tbl95ljz29pzmCOYU.recAAAAAAAAAAAAAA = db.tbl95ljz29pzmCOYU.recA;
+  const r = await call("skiptrace", { method: "POST", body: { parcelIds: ["recAAAAAAAAAAAAAA"] } });
+  assert.equal(r.status, 200);
+  const out = await r.json();
+  assert.equal(out.results[0].status, "Clean - needs approval");
+  const o = db.tblG2XwXNuby6fU8W.recO1AAAAAAAAAAAA;
+  // mobile 0111 is on the national list, so the landline 0100 is chosen
+  assert.equal(o.Phone, "(813) 555-0100");
+  assert.equal(o["DNC Status"], "Not checked");
+  assert.equal(o["Skip Trace Status"], "Clean - needs approval");
+  assert.match(o["Other Phones"], /555-0122 \(Mobile, DNC\)/);
+  assert.equal(o.Email, "jane@example.com");
+  assert.match(o["Motivation Notes"], /deceased/);
+  assert.ok(db.tbl95ljz29pzmCOYU.recAAAAAAAAAAAAAA["Lead Signals"].includes("Probate / heirs"));
+  // only unflagged numbers were DNC-checked (2 of them), the flagged one was not paid for
+  const dnc = tracerfyCalls.filter((c) => c.path === "/v2/api/dnc/lookup/").flatMap((c) => (Array.isArray(c.body) ? c.body : [c.body]).map((x) => x.phone));
+  assert.deepEqual(dnc.sort(), ["8135550100", "8135550111"]);
+  assert.equal(out.credits, 15);
+  const log = Object.values(db.tblWhQs6qC0bMcsUI);
+  assert.equal(log[0]["Credits Used"], 15);
+});
+
+test("monthly credit limit stops a run before spending", async () => {
+  setUser({ id: "u2", email: "boss@example.com", roles: ["manager"] });
+  process.env.SKIPTRACE_MONTHLY_CREDITS = "20";
+  db.tblWhQs6qC0bMcsUI = { recL: { Date: "2026-12-01", "Credits Used": 10 } };
+  tracerfyCalls = [];
+  const r = await call("skiptrace", { method: "POST", body: { parcelIds: ["recAAAAAAAAAAAAAA"] } });
+  assert.equal(r.status, 402);
+  assert.equal(tracerfyCalls.length, 0);
+  delete process.env.SKIPTRACE_MONTHLY_CREDITS;
 });
