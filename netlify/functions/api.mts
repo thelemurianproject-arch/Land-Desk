@@ -1,6 +1,7 @@
 import type { Config, Context } from "@netlify/functions";
 import { getUser, admin } from "@netlify/identity";
-import { T, list, get, update, create, q, ConfigError } from "../../lib/airtable.mts";
+import { T, list, get, update, create, createMany, q, ConfigError } from "../../lib/airtable.mts";
+import { cleanRow, dupKey, type CleanRow } from "../../lib/importlead.mts";
 import {
   CALLER_READ, PARCEL_EDITABLE, OWNER_EDITABLE, BUYER_EDITABLE,
   pick, roleOf, buildCallLog,
@@ -121,6 +122,51 @@ export default async (req: Request, _context: Context) => {
       if (!fields["Date Found"]) fields["Date Found"] = new Date().toISOString().slice(0, 10);
       const rec = await create(T.parcels, fields);
       return json({ record: rec });
+    }
+    // Bulk import: up to 100 rows per request (the browser sends a big file in chunks).
+    if (resource === "import" && method === "POST") {
+      const input = await body(req);
+      const rows = Array.isArray(input.rows) ? input.rows : [];
+      if (!rows.length) throw new HttpError(400, "No rows to import");
+      if (rows.length > 100) throw new HttpError(400, "Send at most 100 rows at a time");
+      const opts = {
+        status: String(input.status || "New lead"),
+        phoneSource: String(input.phoneSource || "Paid skip trace"),
+        today: new Date().toLocaleDateString("en-CA", { timeZone: "America/New_York" }),
+        fileName: String(input.fileName || ""),
+      };
+      // Skip parcels already in Airtable (same county + parcel ID).
+      const existing = await list(T.parcels, { fields: ["County", "APN / Parcel ID"], max: 20000 });
+      const seen = new Set(existing.map((r) => dupKey(String(r.fields.County || ""), String(r.fields["APN / Parcel ID"] || ""))).filter(Boolean));
+      const skipped: { line: number; reason: string }[] = [];
+      const good: (CleanRow & { line: number })[] = [];
+      for (const raw of rows) {
+        const line = Number(raw?.line) || 0;
+        const c = cleanRow(raw, opts);
+        if (typeof c === "string") { skipped.push({ line, reason: c }); continue; }
+        if (c.key && seen.has(c.key)) { skipped.push({ line, reason: "Already in your leads (same county and parcel ID)" }); continue; }
+        if (c.key) seen.add(c.key);
+        good.push({ ...c, line });
+      }
+      // One owner record per distinct owner name + mailing address in this batch.
+      const ownerIdx = new Map<string, number>();
+      const owners: Record<string, any>[] = [];
+      for (const g of good) {
+        if (!g.owner) continue;
+        const k = `${g.owner["Owner Name"]}|${g.owner["Mailing Address"] || ""}`.toLowerCase();
+        if (!ownerIdx.has(k)) { ownerIdx.set(k, owners.length); owners.push(g.owner); }
+      }
+      const madeOwners = owners.length ? await createMany(T.owners, owners) : [];
+      const parcels = good.map((g) => {
+        const f = { ...g.parcel };
+        if (g.owner) {
+          const k = `${g.owner["Owner Name"]}|${g.owner["Mailing Address"] || ""}`.toLowerCase();
+          f.Owner = [madeOwners[ownerIdx.get(k)!].id];
+        }
+        return f;
+      });
+      const made = parcels.length ? await createMany(T.parcels, parcels) : [];
+      return json({ created: made.length, owners: madeOwners.length, skipped });
     }
     if (resource === "parcels" && id && method === "GET") {
       const rec = await get(T.parcels, id);

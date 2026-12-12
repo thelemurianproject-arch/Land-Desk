@@ -3,6 +3,7 @@ import {
   requestPasswordRecovery, updateUser, refreshSession,
 } from "@netlify/identity";
 import { RULES, TRACKS, VOICEMAIL, DISCOVERY, OBJECTIONS, trackKey, fill } from "./scripts.js";
+import { parseCSV, TARGETS, autoMap, buildRows } from "./importer.js";
 
 // ---------- tiny DOM helpers (all text goes through textContent: no HTML injection)
 function h(tag, attrs = {}, ...kids) {
@@ -322,7 +323,7 @@ async function leadsView() {
     })));
   };
   search.oninput = status.onchange = draw; draw();
-  mount(shell("Leads", h("div", { class: "filters" }, search, status, h("a", { class: "btn primary", href: "#/new" }, "+ New lead")), out));
+  mount(shell("Leads", h("div", { class: "filters" }, search, status, h("a", { class: "btn primary", href: "#/new" }, "+ New lead"), h("a", { class: "btn", href: "#/import" }, "⇪ Upload list")), out));
 }
 
 // Field editor definitions for the lead detail page
@@ -437,6 +438,98 @@ function newLeadView() {
   mount(shell("New lead", form));
 }
 
+// ---------- Upload a list of leads (manager only)
+function importView() {
+  const file = h("input", { type: "file", accept: ".csv,.txt,text/csv" });
+  const err = h("div", { class: "form-error" });
+  const step2 = h("div");
+  file.onchange = async () => {
+    err.textContent = ""; step2.replaceChildren();
+    const f = file.files[0]; if (!f) return;
+    if (/\.(xlsx|xls|numbers)$/i.test(f.name)) { err.textContent = "That's a spreadsheet file. Open it and save it as CSV first (File → Save As / Download → CSV), then pick the CSV."; return; }
+    if (f.size > 8 * 1024 * 1024) { err.textContent = "That file is over 8 MB. Split it into smaller files."; return; }
+    const { headers, rows } = parseCSV(await f.text());
+    if (!headers.length || !rows.length) { err.textContent = "No rows found. Make sure the first row has column names."; return; }
+    if (rows.length > 5000) { err.textContent = `That file has ${rows.length} rows. Upload at most 5,000 at a time.`; return; }
+    step2.replaceChildren(mappingStep(f.name, headers, rows));
+  };
+  mount(shell("Upload a list of leads",
+    h("div", { class: "card" },
+      h("h3", {}, "1. Pick your file"),
+      h("p", {}, "Use a CSV file from your skip-trace service or county list. The first row must be column names. From Excel or Google Sheets: File → Save As / Download → CSV."),
+      h("p", { class: "note" }, "Every imported owner starts as DNC \"Not checked\", so nobody is called until you check and clear them on the Owners page. Rows already in your leads (same county and parcel ID) are skipped."),
+      file, err),
+    step2));
+}
+function mappingStep(fileName, headers, rows) {
+  const mapping = autoMap(headers);
+  const opts = TARGETS.map(([k, label]) => [k, label]);
+  const selects = headers.map((hd, i) => {
+    const sel = h("select", { onchange: (e) => { mapping[i] = e.target.value; summary(); } },
+      opts.map(([k, label]) => h("option", { value: k, selected: mapping[i] === k ? true : null }, label)));
+    return sel;
+  });
+  const status = h("select", {}, ["New lead", "Researching", "Ready to contact"].map((s) => h("option", { value: s }, s)));
+  const phoneSource = h("select", {}, ["Paid skip trace", "Public record", "Owner provided"].map((s) => h("option", { value: s }, s)));
+  const info = h("p", { class: "muted" });
+  const err = h("div", { class: "form-error" });
+  const prog = h("div");
+  const go = h("button", { class: "btn primary", type: "button" }, "Import");
+  function summary() {
+    const has = (k) => mapping.includes(k);
+    const missing = [];
+    if (!has("county") && !has("apn") && !has("address")) missing.push("county, parcel ID or address");
+    if (!has("owner") && !has("first") && !has("last")) missing.push("owner name");
+    if (!has("phone")) missing.push("phone");
+    info.textContent = `${rows.length} rows in ${fileName}.` + (missing.length ? ` Not matched yet: ${missing.join(", ")}. Rows without a phone still import but can't be called.` : " Looks good.");
+    go.textContent = `Import ${rows.length} leads`;
+  }
+  summary();
+  go.onclick = async () => {
+    err.textContent = "";
+    if (!mapping.some((k) => ["county", "apn", "address"].includes(k))) { err.textContent = "Match at least one column to County, Parcel ID or Street address."; return; }
+    go.disabled = true;
+    const all = buildRows(rows, mapping);
+    let created = 0, owners = 0; const skipped = [];
+    const bar = h("div", { class: "bt" }, h("span", { class: "bf", style: "width:0%" }));
+    const label = h("p", { class: "muted small" }, "Starting…");
+    prog.replaceChildren(bar, label);
+    for (let i = 0; i < all.length; i += 40) {
+      try {
+        const r = await api("import", { method: "POST", body: { rows: all.slice(i, i + 40), status: status.value, phoneSource: phoneSource.value, fileName } });
+        created += r.created; owners += r.owners; skipped.push(...r.skipped);
+      } catch (x) {
+        err.textContent = `Stopped at row ${all[i].line}: ${x.message}. ${created} leads were added before this. Fix the problem and upload the rest.`;
+        break;
+      }
+      const done = Math.min(i + 40, all.length);
+      bar.firstChild.style.width = `${(done / all.length) * 100}%`;
+      label.textContent = `${done} of ${all.length} rows processed…`;
+    }
+    parcelsCache = null;
+    prog.replaceChildren(h("div", { class: "card" },
+      h("h3", {}, `Added ${created} leads and ${owners} owners`),
+      skipped.length ? [h("p", {}, `${skipped.length} rows were skipped:`),
+        h("ul", {}, skipped.slice(0, 50).map((s) => h("li", {}, `Row ${s.line}: ${s.reason}`))),
+        skipped.length > 50 ? h("p", { class: "muted small" }, `…and ${skipped.length - 50} more.`) : null] : null,
+      h("p", { class: "note" }, "Next: go to Owners, check each new phone number against the Do Not Call lists, and set DNC Status to Clear. Then set the lead's stage to Ready to contact."),
+      h("div", { class: "row wrap" }, h("a", { class: "btn primary", href: "#/owners" }, "Go to Owners"), h("a", { class: "btn", href: "#/leads" }, "See leads"))));
+  };
+  return h("div", {},
+    h("div", { class: "card" },
+      h("h3", {}, "2. Check the columns"),
+      h("p", { class: "muted small" }, "We matched what we could. Change any that are wrong, or set them to Ignore."),
+      h("div", { class: "tablewrap" }, h("table", { class: "maptable" },
+        h("thead", {}, h("tr", {}, h("th", {}, "Your column"), h("th", {}, "Example"), h("th", {}, "Goes to"))),
+        h("tbody", {}, headers.map((hd, i) => h("tr", {}, h("td", {}, hd), h("td", { class: "muted small" }, rows.find((r) => r[i])?.[i]?.slice(0, 40) || ""), h("td", {}, selects[i]))))))),
+    h("div", { class: "card" },
+      h("h3", {}, "3. Settings for these leads"),
+      h("div", { class: "formgrid" },
+        h("label", {}, h("span", {}, "Stage for new leads"), status),
+        h("label", {}, h("span", {}, "Where the phone numbers came from"), phoneSource)),
+      info, go, err, prog));
+}
+
 async function hotView() {
   mount(shell("Hot Leads", loading()));
   let recs; try { recs = await loadParcels(true); } catch (e) { return mount(shell("Hot Leads", errorBox(e))); }
@@ -537,6 +630,7 @@ async function route() {
     case "leads": return manager ? leadsView() : queueView();
     case "lead": return manager && id ? leadView(id) : queueView();
     case "new": return manager ? newLeadView() : queueView();
+    case "import": return manager ? importView() : queueView();
     case "hot": return manager ? hotView() : queueView();
     case "owners": return manager ? ownersView() : queueView();
     case "buyers": return manager ? buyersView() : queueView();

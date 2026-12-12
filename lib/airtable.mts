@@ -101,6 +101,19 @@ export async function create(table: string, fields: Record<string, any>): Promis
   return body.records[0];
 }
 
+// Create many records, 10 per request (Airtable's limit). Returns them in input order.
+export async function createMany(table: string, rows: Record<string, any>[]): Promise<Rec[]> {
+  const out: Rec[] = [];
+  for (let i = 0; i < rows.length; i += 10) {
+    const body = await call(table, {
+      method: "POST",
+      body: JSON.stringify({ records: rows.slice(i, i + 10).map((fields) => ({ fields })), typecast: true }),
+    });
+    out.push(...body.records);
+  }
+  return out;
+}
+
 // Escape a string for use inside an Airtable formula string literal.
 export function q(s: string) {
   return `'${String(s).replace(/\\/g, "\\\\").replace(/'/g, "\\'")}'`;

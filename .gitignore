@@ -2,3 +2,4 @@ node_modules
 public/app.js
 .netlify
 .env
+test/.*.bundle.mjs
