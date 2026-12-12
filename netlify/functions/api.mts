@@ -5,6 +5,11 @@ import {
   SkipConfigError, SkipApiError, skipConfigured, monthlyLimit, MAX_CREDITS_PER_LEAD,
   lookup, dncCheck, buildQuery, pickPerson, candidates, decide, otherPhonesText, type Query,
 } from "../../lib/skiptrace.mts";
+import {
+  OutreachError, mailConfigured, mailMonthlyLimit, textingEnabled, textingConfigured, textHoursOK,
+  textDue, textBody, sendText, toE164, todayET as todayET2, ACTIVE_STAGES,
+} from "../../lib/outreach.mts";
+import { runMail, findDueMail, mailMonthUsed } from "../../lib/mailrun.mts";
 import { cleanRow, dupKey, type CleanRow } from "../../lib/importlead.mts";
 import {
   CALLER_READ, PARCEL_EDITABLE, OWNER_EDITABLE, BUYER_EDITABLE,
@@ -126,6 +131,84 @@ export default async (req: Request, _context: Context) => {
       if (!fields["Date Found"]) fields["Date Found"] = new Date().toISOString().slice(0, 10);
       const rec = await create(T.parcels, fields);
       return json({ record: rec });
+    }
+
+
+    // ===== Mail (manager only) =====
+    if (resource === "mail") {
+      if (id === "status" && method === "GET") {
+        const configured = mailConfigured();
+        const [used, due] = configured ? await Promise.all([mailMonthUsed(), findDueMail()]) : [0, []];
+        return json({ configured, autosend: process.env.MAIL_AUTOSEND === "on", used, limit: mailMonthlyLimit(), due: due.length,
+          testMode: String(process.env.LOB_API_KEY || "").startsWith("test_") });
+      }
+      if (id === "run" && method === "POST") {
+        return json(await runMail(8, user.email || "manager"));
+      }
+    }
+
+    // ===== Texting (manager only, one tap per text) =====
+    if (resource === "texts") {
+      const sender = String(process.env.TEXT_SENDER_NAME || (user.name || "").split(" ")[0] || "the team").slice(0, 30);
+      const today = todayET2();
+      if (id === "queue" && method === "GET") {
+        const state = { enabled: textingEnabled(), configured: textingConfigured(), hoursOK: textHoursOK() };
+        if (!state.enabled) return json({ ...state, items: [] });
+        const owners = await list(T.owners, { formula: `AND({DNC Status}='Clear', NOT({Opted Out}), {Phone}!='', OR({Texts Sent}=BLANK(), {Texts Sent}<2), {Last Text Reply}='')` });
+        const parcels = await list(T.parcels, { fields: ["Owner", "Status", "Last Call Outcome", "County", "State", "Acres", "Parcel Label"] });
+        const lead = new Map<string, any>();
+        for (const p of parcels) { const oid = (p.fields.Owner || [])[0]; if (oid && ACTIVE_STAGES.includes(p.fields.Status) && !lead.has(oid)) lead.set(oid, p); }
+        const items = owners.flatMap((o) => {
+          const p = lead.get(o.id); if (!p) return [];
+          const d = textDue(o.fields, p.fields, today); if (!d) return [];
+          return [{ ownerId: o.id, parcelId: p.id, owner: o.fields["Owner Name"], phone: o.fields.Phone, label: p.fields["Parcel Label"], n: d.number, body: textBody(d.number, o.fields, p.fields, sender) }];
+        });
+        return json({ ...state, items });
+      }
+      if (id === "send" && sub && method === "POST") {
+        if (!textingEnabled()) throw new HttpError(403, "Texting is switched off. Set TEXTING_ENABLED=true in Netlify when you're ready.");
+        if (!textHoursOK()) throw new HttpError(409, "Texts only go out 11am to 8pm Eastern, so every owner gets them between 8am and 8pm their time.");
+        const b = await body(req);
+        const o = await get(T.owners, sub);
+        const p = await get(T.parcels, String(b.parcelId || ""));
+        if (!(p.fields.Owner || []).includes(o.id)) throw new HttpError(400, "That lead doesn't belong to this owner");
+        const d = textDue(o.fields, p.fields, today);
+        if (!d) throw new HttpError(409, "This owner can't be texted right now (opted out, not DNC-cleared, already texted, or the lead moved on). Refresh the list.");
+        const to = toE164(o.fields.Phone);
+        if (!to) throw new HttpError(400, "Phone number isn't a valid US number");
+        const text = textBody(d.number, o.fields, p.fields, sender);
+        try {
+          await sendText(to, text);
+        } catch (e: any) {
+          if (e?.code === 21610) {
+            await update(T.owners, o.id, { "Opted Out": true, "Contact Status": "Do not contact" });
+            throw new HttpError(409, "This number had already replied STOP to us. The owner is now opted out of calls and texts.");
+          }
+          throw e;
+        }
+        await update(T.owners, o.id, { "Texts Sent": d.number, "Last Text Date": today, "Contact Status": o.fields["Contact Status"] === "Not contacted" || !o.fields["Contact Status"] ? "Called" : o.fields["Contact Status"] });
+        await create(T.outreach, { Entry: `Text ${d.number}/2 · ${o.fields["Owner Name"] || ""}`.slice(0, 100), Date: today, Channel: "Text", Owner: [o.id], Parcel: [p.id], Notes: `Sent by ${user.email}: ${text}` });
+        return json({ ok: true });
+      }
+      if (id === "replies" && method === "GET") {
+        const owners = await list(T.owners, { formula: `AND({Last Text Reply}!='', NOT({Opted Out}))`, sort: [{ field: "Last Text Date", direction: "desc" }] });
+        return json({ items: owners.map((o) => ({ ownerId: o.id, owner: o.fields["Owner Name"], phone: o.fields.Phone, reply: o.fields["Last Text Reply"], status: o.fields["Contact Status"] })) });
+      }
+      if (id === "reply" && sub && method === "POST") {
+        if (!textingConfigured()) throw new HttpError(503, "Texting is not set up yet.");
+        const b = await body(req);
+        const text = String(b.text || "").trim().slice(0, 640);
+        if (!text) throw new HttpError(400, "Type a message");
+        const o = await get(T.owners, sub);
+        if (o.fields["Opted Out"]) throw new HttpError(409, "This owner opted out. Don't contact them.");
+        if (!o.fields["Last Text Reply"]) throw new HttpError(409, "You can only reply to owners who texted you back.");
+        const to = toE164(o.fields.Phone);
+        if (!to) throw new HttpError(400, "Phone number isn't a valid US number");
+        await sendText(to, text);
+        await update(T.owners, o.id, { "Last Text Date": today });
+        await create(T.outreach, { Entry: `Text reply sent · ${o.fields["Owner Name"] || ""}`.slice(0, 100), Date: today, Channel: "Text", Owner: [o.id], Notes: `Sent by ${user.email}: ${text}` });
+        return json({ ok: true });
+      }
     }
 
     // ===== Skip-trace agent (manager only) =====
@@ -376,6 +459,7 @@ export default async (req: Request, _context: Context) => {
     if (err instanceof ConfigError) return json({ error: err.message, setup: true }, 503);
     if (err instanceof SkipConfigError) return json({ error: err.message, skipSetup: true }, 503);
     if (err instanceof SkipApiError) return json({ error: err.message }, err.status);
+    if (err instanceof OutreachError) return json({ error: err.message }, err.status);
     console.error(err);
     return json({ error: err?.message || "Something went wrong" }, 500);
   }

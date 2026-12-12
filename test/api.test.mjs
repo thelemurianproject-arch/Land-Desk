@@ -318,3 +318,89 @@ test("monthly credit limit stops a run before spending", async () => {
   assert.equal(tracerfyCalls.length, 0);
   delete process.env.SKIPTRACE_MONTHLY_CREDITS;
 });
+
+// ---------- mail & texts ----------
+import { mailDue, textDue, textBody, twilioSignatureOK, textHoursOK } from "../lib/outreach.mts";
+import { createHmac } from "node:crypto";
+
+const activeLead = { Status: "Ready to contact", County: "Polk", Acres: 12 };
+const mailOwner = { "Owner Name": "Ann Lee", "Mailing Address": "1 Elm St, Tampa, FL 33601" };
+
+test("mail sequence timing and stop rules", () => {
+  assert.equal(mailDue(mailOwner, activeLead, "2026-12-12").kind, "letter");
+  assert.equal(mailDue({ ...mailOwner, "Mail Step": 1, "Last Mail Date": "2026-12-01" }, activeLead, "2026-12-12"), null); // 11 days < 21
+  assert.equal(mailDue({ ...mailOwner, "Mail Step": 1, "Last Mail Date": "2026-11-20" }, activeLead, "2026-12-12").kind, "postcard");
+  assert.equal(mailDue({ ...mailOwner, "Mail Step": 3, "Last Mail Date": "2026-01-01" }, activeLead, "2026-12-12"), null);
+  assert.equal(mailDue({ ...mailOwner, "Opted Out": true }, activeLead, "2026-12-12"), null);
+  assert.equal(mailDue(mailOwner, { ...activeLead, "Last Call Outcome": "Not interested" }, "2026-12-12"), null);
+  assert.equal(mailDue(mailOwner, { ...activeLead, Status: "Negotiating" }, "2026-12-12"), null);
+  assert.equal(mailDue({ ...mailOwner, "Mailing Address": "somewhere" }, activeLead, "2026-12-12"), null);
+});
+
+test("text rules: cleared, mailed first, max 2, stop on reply", () => {
+  const ok = { ...mailOwner, Phone: "(813) 555-0100", "DNC Status": "Clear", "Mail Step": 1, "Last Mail Date": "2026-12-01" };
+  assert.equal(textDue(ok, activeLead, "2026-12-12").number, 1);
+  assert.equal(textDue({ ...ok, "DNC Status": "Not checked" }, activeLead, "2026-12-12"), null);
+  assert.equal(textDue({ ...ok, "Mail Step": 0 }, activeLead, "2026-12-12"), null);
+  assert.equal(textDue({ ...ok, "Last Mail Date": "2026-12-10" }, activeLead, "2026-12-12"), null); // mail too recent
+  assert.equal(textDue({ ...ok, "Texts Sent": 1, "Last Text Date": "2026-12-08" }, activeLead, "2026-12-12"), null);
+  assert.equal(textDue({ ...ok, "Texts Sent": 1, "Last Text Date": "2026-12-01" }, activeLead, "2026-12-12").number, 2);
+  assert.equal(textDue({ ...ok, "Texts Sent": 2 }, activeLead, "2026-12-12"), null);
+  assert.equal(textDue({ ...ok, "Last Text Reply": "who is this" }, activeLead, "2026-12-12"), null);
+  assert.equal(textDue({ ...ok, "Opted Out": true }, activeLead, "2026-12-12"), null);
+  const body = textBody(1, ok, activeLead, "Moon");
+  assert.match(body, /^Hi Ann, this is Moon with Test Land Co\. We buy land in Polk County/);
+  assert.match(body, /Reply STOP to opt out\.$/);
+});
+
+test("texting hours are 11am-8pm Eastern", () => {
+  assert.equal(textHoursOK(new Date("2026-12-12T15:59:00Z")), false); // 10:59 ET
+  assert.equal(textHoursOK(new Date("2026-12-12T16:00:00Z")), true);  // 11:00 ET
+  assert.equal(textHoursOK(new Date("2026-12-13T00:59:00Z")), true);  // 19:59 ET
+  assert.equal(textHoursOK(new Date("2026-12-13T01:00:00Z")), false); // 20:00 ET
+});
+
+test("twilio signature check", () => {
+  const params = { Body: "STOP", From: "+18135550100" };
+  const url = "https://x.test/hooks/sms";
+  const sig = createHmac("sha1", "tok").update(url + "BodySTOPFrom+18135550100").digest("base64");
+  assert.equal(twilioSignatureOK("tok", sig, url, params), true);
+  assert.equal(twilioSignatureOK("tok", sig, url, { ...params, Body: "hi" }), false);
+  assert.equal(twilioSignatureOK("tok", "", url, params), false);
+});
+
+test("texting endpoint is off by default and caller-proof", async () => {
+  setUser({ id: "u1", email: "caller@example.com", roles: ["caller"] });
+  assert.equal((await call("texts/send/recO1AAAAAAAAAAAA", { method: "POST", body: {} })).status, 403);
+  setUser({ id: "u2", email: "boss@example.com", roles: ["manager"] });
+  const r = await call("texts/send/recO1AAAAAAAAAAAA", { method: "POST", body: {} });
+  assert.equal(r.status, 403);
+  assert.match((await r.json()).error, /switched off/);
+});
+
+test("texting endpoint refuses an owner who isn't cleared", async () => {
+  setUser({ id: "u2", email: "boss@example.com", roles: ["manager"] });
+  process.env.TEXTING_ENABLED = "true";
+  process.env.NODE_ENV = "test"; process.env.TEST_NOW = "2026-12-12T17:00:00Z";
+  db.tblG2XwXNuby6fU8W.recO1AAAAAAAAAAAA = { ...mailOwner, Phone: "(813) 555-0100", "DNC Status": "Not checked", "Mail Step": 1, "Last Mail Date": "2026-12-01" };
+  db.tbl95ljz29pzmCOYU.recPPPPPPPPPPPPPP = { ...activeLead, Owner: ["recO1AAAAAAAAAAAA"] };
+  const r = await call("texts/send/recO1AAAAAAAAAAAA", { method: "POST", body: { parcelId: "recPPPPPPPPPPPPPP" } });
+  assert.equal(r.status, 409);
+  delete process.env.TEXTING_ENABLED; delete process.env.TEST_NOW;
+});
+
+test("STOP reply opts the owner out of calls and texts", async () => {
+  process.env.TWILIO_AUTH_TOKEN = "tok";
+  process.env.SMS_WEBHOOK_URL = "https://app.test/hooks/sms";
+  const { default: inbound } = await import("./.sms.bundle.mjs");
+  db.tblG2XwXNuby6fU8W = { recO1AAAAAAAAAAAA: { "Owner Name": "Ann Lee", Phone: "(813) 555-0100", "DNC Status": "Clear" } };
+  const params = { Body: "Stop", From: "+18135550100" };
+  const sig = createHmac("sha1", "tok").update("https://app.test/hooks/smsBodyStopFrom+18135550100").digest("base64");
+  const bad = await inbound(new Request("https://app.test/hooks/sms", { method: "POST", headers: { "x-twilio-signature": "nope" }, body: new URLSearchParams(params) }));
+  assert.equal(bad.status, 403);
+  assert.equal(db.tblG2XwXNuby6fU8W.recO1AAAAAAAAAAAA["Opted Out"], undefined);
+  const r = await inbound(new Request("https://app.test/hooks/sms", { method: "POST", headers: { "x-twilio-signature": sig }, body: new URLSearchParams(params) }));
+  assert.equal(r.status, 200);
+  assert.equal(db.tblG2XwXNuby6fU8W.recO1AAAAAAAAAAAA["Opted Out"], true);
+  assert.equal(db.tblG2XwXNuby6fU8W.recO1AAAAAAAAAAAA["Contact Status"], "Do not contact");
+});

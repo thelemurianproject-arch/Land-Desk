@@ -146,3 +146,7 @@ tbody tr:hover { background: var(--sand-2); }
 
 .maptable tbody tr { cursor: default; }
 .maptable select { min-width: 180px; }
+.textitem { border-top: 1px solid var(--line); padding: 0.75rem 0; }
+.textitem.sent { opacity: 0.55; }
+.bubble { background: #e3ead9; border-radius: 14px 14px 14px 4px; padding: 0.6rem 0.8rem; margin: 0.4rem 0; max-width: 34rem; }
+.bubble.in { background: var(--sand-2); border-radius: 14px 14px 4px 14px; }

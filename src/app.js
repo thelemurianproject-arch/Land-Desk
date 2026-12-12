@@ -71,7 +71,7 @@ const loading = () => h("div", { class: "loading" }, "Loading…");
 function nav() {
   const items = S.role === "manager"
     ? [["#/dashboard", "Dashboard"], ["#/queue", "Dial Queue"], ["#/hot", "Hot Leads"], ["#/leads", "Leads"],
-       ["#/owners", "Owners"], ["#/buyers", "Buyers"], ["#/sources", "Lead Sources"], ["#/scripts", "Scripts"], ["#/users", "Users"]]
+       ["#/owners", "Owners"], ["#/outreach", "Mail & Texts"], ["#/buyers", "Buyers"], ["#/sources", "Lead Sources"], ["#/scripts", "Scripts"], ["#/users", "Users"]]
     : [["#/queue", "Dial Queue"], ["#/scripts", "Scripts & rules"]];
   const here = location.hash.split("?")[0] || "#/";
   return h("nav", { class: "nav" }, items.map(([href, label]) =>
@@ -448,6 +448,85 @@ function newLeadView() {
   mount(shell("New lead", form));
 }
 
+// ---------- Mail & Texts (manager only)
+async function outreachView() {
+  mount(shell("Mail & Texts", loading()));
+  let mail, texts, replies;
+  try { [mail, texts, replies] = await Promise.all([api("mail/status"), api("texts/queue"), api("texts/replies").catch(() => ({ items: [] }))]); }
+  catch (e) { return mount(shell("Mail & Texts", errorBox(e))); }
+
+  // Mail
+  const mailOut = h("div");
+  const mailCard = !mail.configured
+    ? h("div", { class: "card warn" }, h("h2", {}, "Mail: connect Lob"),
+        h("ol", {},
+          h("li", {}, "Make an account at lob.com. Start with the TEST key (it begins with test_): nothing is printed or charged."),
+          h("li", {}, "In Netlify → Environment variables, add LOB_API_KEY (tick Contains secret values)."),
+          h("li", {}, "Add MAIL_FROM_ADDRESS, your return address, written like: 123 Main St, Tampa, FL 33601"),
+          h("li", {}, "Optional: MAIL_MONTHLY_PIECES (default 100) and MAIL_AUTOSEND=on to send every morning automatically."),
+          h("li", {}, "Redeploy, then come back here.")))
+    : h("div", { class: "card" }, h("h2", {}, "Mail"),
+        mail.testMode ? h("p", { class: "note" }, "TEST MODE: Lob is using a test key. Pieces show up in your Lob dashboard but are not printed or mailed.") : null,
+        h("p", {}, `Sequence: letter → postcard 3 weeks later → postcard 3½ weeks after that. Stops when the owner is contacted, opts out, or the lead moves on.`),
+        h("p", {}, h("b", {}, `${mail.due} owners`), ` have a piece due now. This month: ${mail.used} of ${mail.limit} pieces.`),
+        h("p", { class: "muted small" }, mail.autosend ? "Automatic sending is ON (every morning about 9am Eastern)." : "Automatic sending is OFF. Use the button, or set MAIL_AUTOSEND=on in Netlify."),
+        mail.due ? h("button", { class: "btn primary", type: "button", onclick: async (e) => {
+          e.currentTarget.disabled = true; mailOut.textContent = "Sending…";
+          let sent = 0, failed = [];
+          for (let i = 0; i < 20; i++) {
+            try { const r = await api("mail/run", { method: "POST" }); sent += r.sent.length; failed.push(...r.failed); mailOut.textContent = `Sent ${sent}…`; if (!r.sent.length || !r.remaining) break; }
+            catch (x) { failed.push({ owner: "", error: x.message }); break; }
+          }
+          mailOut.replaceChildren(h("p", {}, `Sent ${sent} pieces.`), failed.length ? h("ul", {}, failed.map((f) => h("li", { class: "form-error" }, `${f.owner ? f.owner + ": " : ""}${f.error}`))) : null);
+        } }, "Send due mail now") : null, mailOut);
+
+  // Texts
+  const textCard = !texts.enabled
+    ? h("div", { class: "card warn" }, h("h2", {}, "Texts: switched off"),
+        h("p", {}, "Texting stays off until you turn it on. Before you do:"),
+        h("ol", {},
+          h("li", {}, "Get your attorney's OK for texting offers to buy land in NC and FL."),
+          h("li", {}, "Make a Twilio account, buy a local number, create a Messaging Service and finish A2P 10DLC registration (needs your EIN)."),
+          h("li", {}, "In Netlify add TWILIO_ACCOUNT_SID, TWILIO_AUTH_TOKEN (secret), TWILIO_MESSAGING_SERVICE_SID, TEXT_SENDER_NAME (your first name)."),
+          h("li", {}, "In Twilio, set the Messaging Service's incoming-message webhook to https://aboriginallandmanagement.netlify.app/hooks/sms"),
+          h("li", {}, "Set TEXTING_ENABLED=true and redeploy.")))
+    : h("div", { class: "card" }, h("h2", {}, `Texts ready to send: ${texts.items.length}`),
+        h("p", { class: "muted small" }, "Only owners whose number you cleared for Do Not Call, who got a letter at least 5 days ago, and who haven't opted out or replied. Two texts at most, 7 days apart. Every text says who we are and how to stop."),
+        !texts.configured ? h("p", { class: "form-error" }, "Twilio settings are missing in Netlify.") : null,
+        !texts.hoursOK ? h("p", { class: "note" }, "Outside texting hours (11am to 8pm Eastern). Come back then.") : null,
+        texts.items.map((it) => {
+          const res = h("div");
+          const btn = h("button", { class: "btn primary", type: "button", disabled: texts.hoursOK && texts.configured ? null : true, onclick: async () => {
+            btn.disabled = true;
+            try { await api(`texts/send/${it.ownerId}`, { method: "POST", body: { parcelId: it.parcelId } }); card.classList.add("sent"); res.textContent = "Sent ✓"; btn.remove(); }
+            catch (x) { res.replaceChildren(h("span", { class: "form-error" }, x.message)); btn.disabled = false; }
+          } }, it.n === 1 ? "Send text" : "Send follow-up");
+          const card = h("div", { class: "textitem" },
+            h("div", {}, h("b", {}, it.owner || "Owner"), ` · ${it.phone} · ${it.label || ""}`),
+            h("p", { class: "bubble" }, it.body), h("div", { class: "row" }, btn, res));
+          return card;
+        }));
+
+  const replyCard = h("div", { class: "card" }, h("h2", {}, `Replies: ${replies.items.length}`),
+    replies.items.length ? null : h("p", { class: "muted" }, "No text replies yet. STOP replies are opted out automatically and don't show here."),
+    replies.items.map((r) => {
+      const box = h("textarea", { rows: 2, placeholder: "Type your reply…" });
+      const res = h("div");
+      return h("div", { class: "textitem" },
+        h("div", {}, h("b", {}, r.owner || "Owner"), ` · ${r.phone} · ${r.status || ""}`),
+        h("p", { class: "bubble in" }, r.reply),
+        box,
+        h("div", { class: "row" }, h("button", { class: "btn", type: "button", onclick: async (e) => {
+          const b = e.currentTarget; b.disabled = true;
+          try { await api(`texts/reply/${r.ownerId}`, { method: "POST", body: { text: box.value } }); res.textContent = "Sent ✓"; box.value = ""; }
+          catch (x) { res.replaceChildren(h("span", { class: "form-error" }, x.message)); }
+          b.disabled = false;
+        } }, "Send reply"), res));
+    }));
+
+  mount(shell("Mail & Texts", mailCard, textCard, replyCard));
+}
+
 // ---------- Skip-trace agent (manager only)
 async function runSkipTrace(parcelIds, out) {
   const bar = h("div", { class: "bt" }, h("span", { class: "bf", style: "width:0%" }));
@@ -726,6 +805,7 @@ async function route() {
     case "new": return manager ? newLeadView() : queueView();
     case "import": return manager ? importView() : queueView();
     case "skiptrace": return manager ? skipTraceView() : queueView();
+    case "outreach": return manager ? outreachView() : queueView();
     case "hot": return manager ? hotView() : queueView();
     case "owners": return manager ? ownersView() : queueView();
     case "buyers": return manager ? buyersView() : queueView();
