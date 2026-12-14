@@ -208,8 +208,8 @@ async function queueView() {
   queueCache = data.records;
   if (!queueCache.length) {
     const hr = etHour();
-    const why = hr < 8 || hr >= 21
-      ? `Calling hours are 8:00am to 9:00pm Eastern (the owner's time). It's ${clockText()}. The queue opens at 8:00am Eastern.`
+    const why = hr < 8 || hr >= 20
+      ? `Calling hours are 8:00am to 8:00pm Eastern (the owner's time). It's ${clockText()}. The queue opens at 8:00am Eastern.`
       : "No leads are ready right now. New leads appear when the manager releases them or when a callback comes due.";
     return mount(shell("Dial Queue", h("div", { class: "card empty" }, h("h2", {}, "Nothing to call"), h("p", {}, why),
       h("button", { class: "btn", onclick: queueView }, "Refresh"))));
@@ -692,8 +692,8 @@ function mappingStep(fileName, headers, rows) {
     if (!has("county") && !has("apn") && !has("address")) missing.push("county, parcel ID or address");
     if (!has("owner") && !has("first") && !has("last")) missing.push("owner name");
     if (!has("phone")) missing.push("phone");
-    info.textContent = `${rows.length} rows in ${fileName}.` + (missing.length ? ` Not matched yet: ${missing.join(", ")}. Rows without a phone still import but can't be called.` : " Looks good.");
-    go.textContent = `Import ${rows.length} leads`;
+    info.textContent = `${rows.length} ${rows.length === 1 ? "row" : "rows"} in ${fileName}.` + (missing.length ? ` Not matched yet: ${missing.join(", ")}. Rows without a phone still import but can't be called.` : " Looks good.");
+    go.textContent = `Import ${rows.length} ${rows.length === 1 ? "lead" : "leads"}`;
   }
   summary();
   go.onclick = async () => {

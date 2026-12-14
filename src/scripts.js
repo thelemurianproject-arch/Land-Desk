@@ -2,7 +2,7 @@
 
 export const RULES = [
   "Only call leads in the Dial Queue. Never dial a number from anywhere else.",
-  "Calling hours are 8:00am to 9:00pm in the owner's time (Eastern). The queue already enforces this.",
+  "Calling hours are 8:00am to 8:00pm in the owner's time (Eastern). The queue already enforces this.",
   "Say your real first name and the company name in the first sentences. Never say you are local, a neighbor, or from the county.",
   "If the owner says stop or \"take me off your list\": apologize, confirm, end the call, and log \"Asked not to be called\" right away.",
   "No texting unless the manager confirms the owner gave written consent.",
