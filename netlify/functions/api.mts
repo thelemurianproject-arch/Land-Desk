@@ -1,5 +1,6 @@
 import type { Config, Context } from "@netlify/functions";
 import { getUser, admin } from "@netlify/identity";
+import { timingSafeEqual } from "node:crypto";
 import { T, list, get, update, create, createMany, updateMany, q, ConfigError } from "../../lib/airtable.mts";
 import {
   SkipConfigError, SkipApiError, skipConfigured, monthlyLimit, MAX_CREDITS_PER_LEAD,
@@ -59,7 +60,30 @@ export default async (req: Request, _context: Context) => {
         company: process.env.COMPANY_NAME || "[Company]",
         callback: process.env.CALLBACK_NUMBER || "[callback number]",
         missing: missingEnv(),
+        setupAvailable: (process.env.SETUP_CODE || "").length >= 12 && !!process.env.MANAGER_EMAIL,
       });
+    }
+
+    // --- One-time manager setup without email (needs SETUP_CODE set in Netlify)
+    if (resource === "setup" && method === "POST") {
+      const code = process.env.SETUP_CODE || "";
+      const email = (process.env.MANAGER_EMAIL || "").trim().toLowerCase();
+      if (code.length < 12 || !email) throw new HttpError(403, "Setup is turned off. Add a SETUP_CODE (12+ characters) in Netlify first.");
+      const b = await body(req);
+      const given = String(b.code || "");
+      const ok = given.length === code.length && timingSafeEqual(Buffer.from(given), Buffer.from(code));
+      if (!ok) { await new Promise((r) => setTimeout(r, 1500)); throw new HttpError(403, "That setup code is not right."); }
+      const password = String(b.password || "");
+      if (password.length < 10) throw new HttpError(400, "Use a password of at least 10 characters.");
+      let existing: any = null;
+      for (let page = 1; page <= 10 && !existing; page++) {
+        const batch = await admin.listUsers({ page, perPage: 100 });
+        existing = batch.find((u) => String(u.email || "").toLowerCase() === email);
+        if (batch.length < 100) break;
+      }
+      if (existing) await admin.updateUser(existing.id, { password, confirm: true, app_metadata: { roles: ["manager"] } });
+      else await admin.createUser({ email, password, data: { app_metadata: { roles: ["manager"] } } });
+      return json({ ok: true, email });
     }
 
     if (!user || !role) throw new HttpError(401, "Please log in");
@@ -445,6 +469,20 @@ export default async (req: Request, _context: Context) => {
           lastSignInAt: u.lastSignInAt, invitedAt: u.invitedAt, confirmedAt: u.confirmedAt,
         })),
       });
+    }
+    if (resource === "users" && !id && method === "POST") {
+      const b = await body(req);
+      const email = String(b.email || "").trim().toLowerCase();
+      const password = String(b.password || "");
+      const newRole = b.role === "manager" ? "manager" : "caller";
+      if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) throw new HttpError(400, "Enter a valid email address");
+      if (password.length < 10) throw new HttpError(400, "Temporary password must be at least 10 characters");
+      try {
+        await admin.createUser({ email, password, data: { app_metadata: { roles: [newRole] } } });
+      } catch (e: any) {
+        throw new HttpError(409, /exist|already/i.test(String(e?.message)) ? "Someone with that email already has an account." : `Could not create the account: ${e?.message || "unknown error"}`);
+      }
+      return json({ ok: true });
     }
     if (resource === "users" && id && sub === "role" && method === "POST") {
       const b = await body(req);

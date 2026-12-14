@@ -404,3 +404,36 @@ test("STOP reply opts the owner out of calls and texts", async () => {
   assert.equal(db.tblG2XwXNuby6fU8W.recO1AAAAAAAAAAAA["Opted Out"], true);
   assert.equal(db.tblG2XwXNuby6fU8W.recO1AAAAAAAAAAAA["Contact Status"], "Do not contact");
 });
+
+// ---------- login without email ----------
+test("manager setup: off without a code, refuses wrong code, creates or fixes the manager", async () => {
+  setUser(null);
+  globalThis.__idUsers.length = 0;
+  delete process.env.SETUP_CODE;
+  assert.equal((await call("setup", { method: "POST", body: { code: "x", password: "longenough1" } })).status, 403);
+  process.env.SETUP_CODE = "forest-river-2027";
+  assert.equal((await (await call("me")).json()).setupAvailable, true);
+  assert.equal((await call("setup", { method: "POST", body: { code: "wrong-code-here!!", password: "longenough1" } })).status, 403);
+  assert.equal((await call("setup", { method: "POST", body: { code: "forest-river-2027", password: "short" } })).status, 400);
+  const r = await call("setup", { method: "POST", body: { code: "forest-river-2027", password: "longenough1" } });
+  assert.equal(r.status, 200);
+  assert.equal(globalThis.__idUsers[0].email, "boss@example.com");
+  assert.deepEqual(globalThis.__idUsers[0].app_metadata.roles, ["manager"]);
+  // a stuck invited account gets its password set and confirmed instead of a duplicate
+  globalThis.__idUsers[0].password = "old";
+  await call("setup", { method: "POST", body: { code: "forest-river-2027", password: "anotherlong1" } });
+  assert.equal(globalThis.__idUsers.length, 1);
+  assert.equal(globalThis.__idUsers[0].password, "anotherlong1");
+  assert.equal(globalThis.__idUsers[0].confirm, true);
+  delete process.env.SETUP_CODE;
+});
+
+test("only managers can create accounts, and new callers are callers", async () => {
+  globalThis.__idUsers.length = 0;
+  setUser({ id: "u1", email: "caller@example.com", roles: ["caller"] });
+  assert.equal((await call("users", { method: "POST", body: { email: "x@y.com", password: "longenough1" } })).status, 403);
+  setUser({ id: "u2", email: "boss@example.com", roles: ["manager"] });
+  assert.equal((await call("users", { method: "POST", body: { email: "ana@example.com", password: "Land-abcd-efgh" } })).status, 200);
+  assert.deepEqual(globalThis.__idUsers[0].app_metadata.roles, ["caller"]);
+  assert.equal((await call("users", { method: "POST", body: { email: "ana@example.com", password: "Land-abcd-efgh" } })).status, 409);
+});
