@@ -446,9 +446,9 @@ function ownerCard(o, after, parcelId) {
     f["Other Phones"] ? h("details", {}, h("summary", {}, "Other phones found"), h("pre", { class: "notes" }, f["Other Phones"])) : null) : null;
   const skipOut = h("div");
   const skipBtn = parcelId && !f["Opted Out"] ? h("button", { class: "btn", type: "button", onclick: async (e) => {
-    e.currentTarget.disabled = true;
-    await runSkipTrace([parcelId], skipOut);
-    after && after();
+    const btn = e.currentTarget; btn.disabled = true;
+    const n = await runSkipTrace([parcelId], skipOut);
+    if (n) { after && after(); } else { btn.disabled = false; }
   } }, f["Skip Trace Status"] ? "🔎 Skip trace again" : "🔎 Skip trace this owner") : null;
   const fields = [["Owner Name", "text"], ["Owner Type", "select"], ["Phone", "tel"], ["Email", "email"], ["Mailing Address", "text"], ["Phone Source", "select"], ["DNC Status", "select"], ["Opted Out", "check"], ["Contact Status", "select"], ["Motivation Notes", "textarea"]];
   const err = h("div", { class: "form-error" });
@@ -582,6 +582,11 @@ async function runSkipTrace(parcelIds, out) {
     label.textContent = `${done} of ${parcelIds.length} leads done…`;
   }
   parcelsCache = null;
+  if (!all.length && err.textContent) {
+    out.replaceChildren(h("div", { class: "card" }, h("h3", {}, "Skip trace didn't run"), err,
+      h("p", { class: "muted small" }, "Nothing was changed and no credits were used on your side. Fix the problem above, then tap the button again.")));
+    return 0;
+  }
   const count = (st) => all.filter((r) => r.status === st).length;
   out.replaceChildren(h("div", { class: "card" },
     h("h3", {}, `Skip trace finished: ${all.length} leads`),
@@ -597,6 +602,7 @@ async function runSkipTrace(parcelIds, out) {
       h("ul", {}, all.filter((r) => r.status === "Skipped").map((r) => h("li", {}, `${r.label}: ${r.note}`)))) : null,
     err.textContent ? err : null,
     count("Clean - needs approval") ? h("a", { class: "btn primary", href: "#/owners" }, "Review and approve on Owners") : null));
+  return all.length;
 }
 
 function approveBanner(after) {
