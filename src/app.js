@@ -90,16 +90,22 @@ function loginScreen(msg) {
   const code = h("input", { type: "text", placeholder: "Your code, like bear-river-42", autocomplete: "off", autocapitalize: "none", spellcheck: "false", required: true });
   const err = h("div", { class: "form-error" }, msg || "");
   const btn = h("button", { class: "btn primary", type: "submit" }, "Log in");
+  // Shared team codes ask for your first name, so call notes show who called.
+  const name = h("input", { type: "text", placeholder: "Your first name", autocomplete: "given-name" });
+  const nameBox = h("label", { class: "hidden" }, h("span", {}, "This is a team code. What's your first name?"), name);
   const form = h("form", {
     class: "card auth", onsubmit: async (e) => {
       e.preventDefault(); err.textContent = ""; btn.disabled = true;
-      try { await api("login", { method: "POST", body: { code: code.value } }); await boot(); }
-      catch (x) { err.textContent = x.message; btn.disabled = false; }
+      try {
+        const r = await api("login", { method: "POST", body: { code: code.value, name: name.value } });
+        if (r.needsName) { nameBox.classList.remove("hidden"); name.focus(); btn.textContent = "Continue"; btn.disabled = false; return; }
+        await boot();
+      } catch (x) { err.textContent = x.message; btn.disabled = false; }
     },
   },
     h("h1", {}, S.company),
     h("p", { class: "muted" }, "Land acquisition team login"),
-    code, btn, err,
+    code, nameBox, btn, err,
     h("p", { class: "muted small" }, "Enter the access code your manager gave you. Lost it? Ask your manager for a new one."));
   mount(h("div", { class: "center" }, form));
 }
@@ -762,21 +768,37 @@ function codeCard(name, code) {
     h("p", { class: "small" }, "This is the only time the code is shown. Copy it now. If it's lost, tap New code on their row."),
     h("button", { class: "btn", type: "button", onclick: () => navigator.clipboard?.writeText(`${location.origin}\nYour access code: ${code}`).then(() => toast("Copied.")) }, "Copy link and code"));
 }
-function addPersonCard(out) {
-  const name = h("input", { type: "text", placeholder: "Their name" });
+function addPersonCard() {
+  const name = h("input", { type: "text", placeholder: "A person, or a team like All callers" });
   const role = h("select", {}, h("option", { value: "caller" }, "Caller"), h("option", { value: "manager" }, "Manager"));
+  const shared = h("input", { type: "checkbox" });
+  const own = h("input", { type: "text", placeholder: "Leave blank for a code like bear-river-42", autocomplete: "off", autocapitalize: "none" });
   const err = h("p", { class: "form-error" });
   return h("form", { class: "card", onsubmit: async (e) => {
     e.preventDefault(); err.textContent = "";
     try {
-      const r = await api("users", { method: "POST", body: { name: name.value, role: role.value } });
-      name.value = "";
+      const r = await api("users", { method: "POST", body: { name: name.value, role: role.value, shared: shared.checked, code: own.value || undefined } });
+      name.value = own.value = ""; shared.checked = false;
       await usersView(codeCard(r.name, r.code));
     } catch (x) { err.textContent = x.message; }
-  } }, h("h3", {}, "Add a person"),
-    h("p", { class: "muted small" }, "Makes their access code right away. No email needed."),
-    h("div", { class: "formgrid" }, h("label", {}, h("span", {}, "Name"), name), h("label", {}, h("span", {}, "Role"), role)),
+  } }, h("h3", {}, "Add a login"),
+    h("p", { class: "muted small" }, "Makes an access code right away. No email needed."),
+    h("div", { class: "formgrid" },
+      h("label", {}, h("span", {}, "Name"), name),
+      h("label", {}, h("span", {}, "Role"), role),
+      h("label", { class: "wide" }, h("span", {}, "Choose the code yourself (optional, 10+ letters or numbers)"), own),
+      h("label", { class: "check wide" }, shared, h("span", {}, "Shared code: several people use it. Each one types their first name when they log in."))),
     h("button", { class: "btn primary", type: "submit" }, "Create access code"), err);
+}
+function setCodeForm(u) {
+  const own = h("input", { type: "text", placeholder: "New code (10+ letters or numbers)", autocomplete: "off", autocapitalize: "none" });
+  const err = h("span", { class: "form-error small" });
+  return h("details", { class: "setcode" }, h("summary", {}, "Set code"),
+    own, h("button", { class: "btn small", type: "button", onclick: async () => {
+      err.textContent = "";
+      try { const r = await api(`users/${u.id}/code`, { method: "POST", body: { code: own.value } }); await usersView(codeCard(r.name, r.code)); }
+      catch (x) { err.textContent = x.message; }
+    } }, "Save"), err);
 }
 
 async function usersView(topNote) {
@@ -789,16 +811,17 @@ async function usersView(topNote) {
   mount(shell("Users",
     topNote || null,
     addPersonCard(),
-    data.users.length ? null : h("p", { class: "note" }, "You're logged in with the setup code. Add yourself as a manager first, log in with your new code, then delete SETUP_CODE in Netlify."),
+    data.users.length ? null : h("p", { class: "note" }, "You're logged in with the setup code. Add a manager login first, log in with it, then delete SETUP_CODE in Netlify."),
     h("div", { class: "tablewrap" }, h("table", {}, h("thead", {}, h("tr", {}, ["Name", "Role", "Last login", "Access", ""].map((c) => h("th", {}, c)))),
       h("tbody", {}, data.users.map((u) => h("tr", { class: u.active ? "" : "muted" },
-        h("td", {}, u.name, u.id === data.me ? " (you)" : ""),
+        h("td", {}, u.name, u.id === data.me ? " (you)" : "", u.shared ? h("div", { class: "muted small" }, "shared code") : null),
         h("td", {}, h("select", { onchange: async (e) => { try { const r = await api(`users/${u.id}/role`, { method: "POST", body: { role: e.target.value } }); toast(r.note || "Role updated."); } catch (x) { toast(x.message, "bad"); usersView(); } } },
           ["caller", "manager"].map((r) => h("option", { value: r, selected: u.role === r ? true : null }, r)))),
         h("td", {}, u.lastLogin ? new Date(u.lastLogin).toLocaleString() : "never"),
         h("td", {}, u.active ? "On" : "Off"),
         h("td", {},
           twoTap("New code", "Tap again: old code stops", async () => { const r = await api(`users/${u.id}/code`, { method: "POST" }); await usersView(codeCard(r.name, r.code)); }), " ",
+          setCodeForm(u), " ",
           u.active
             ? twoTap("Turn off", "Tap again to turn off", async () => { await api(`users/${u.id}/active`, { method: "POST", body: { active: false } }); toast(`${u.name} can't log in now.`); usersView(); })
             : h("button", { class: "btn small", type: "button", onclick: async () => { try { await api(`users/${u.id}/active`, { method: "POST", body: { active: true } }); usersView(); } catch (x) { toast(x.message, "bad"); } } }, "Turn on")))))))));

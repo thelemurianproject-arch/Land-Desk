@@ -659,6 +659,32 @@ test("upload with phones: only a Do Not Call check runs, flagged numbers are blo
   assert.equal(tracerfyCalls.length, 0); // Ann waits for approval, Bo is already flagged
 });
 
+test("shared team code with a chosen phrase: asks for a first name, notes show that name", async () => {
+  setUser({ id: "u2", email: "boss@example.com", roles: ["manager"] });
+  assert.equal((await call("users", { method: "POST", body: { name: "All callers", role: "caller", shared: true, code: "short" } })).status, 400);
+  const r = await call("users", { method: "POST", body: { name: "All callers", role: "caller", shared: true, code: "Forest Path Team" } });
+  assert.equal(r.status, 200);
+  assert.equal((await call("users", { method: "POST", body: { name: "Dupe", code: "forest-path-team" } })).status, 409);
+  const first = await loginWith("forest path team", "10.2.2.2");
+  assert.equal(first.status, 200);
+  assert.equal(first.cookie, ""); // no login yet: needs a name
+  const ok = await loginWith2("FORESTPATHTEAM", "Maria", "10.2.2.2");
+  assert.equal(ok.status, 200);
+  cookie = ok.cookie;
+  const me = await (await call("me")).json();
+  assert.deepEqual([me.user.name, me.role], ["Maria", "caller"]);
+  // manager changes the shared code: everyone on it is logged out
+  setUser({ id: "u2", email: "boss@example.com", roles: ["manager"] });
+  const row = Object.entries(db[TEAM]).find(([, f]) => f.Name === "All callers")[0];
+  assert.equal((await call(`users/${row}/code`, { method: "POST", body: { code: "river-stone-team" } })).status, 200);
+  cookie = ok.cookie;
+  assert.equal((await (await call("me")).json()).user, null);
+});
+const loginWith2 = async (code, name, ip) => {
+  const r = await handler(new Request("https://app.test/api/login", { method: "POST", headers: { "Content-Type": "application/json", origin: "https://app.test", "x-nf-client-connection-ip": ip }, body: JSON.stringify({ code, name }) }), { ip });
+  return { status: r.status, cookie: (r.headers.get("set-cookie") || "").split(";")[0] };
+};
+
 test("wrong codes are limited: 5 per device per 15 minutes; the setup code still works when everyone is paused", async () => {
   setUser({ id: "u2", email: "boss@example.com", roles: ["manager"] });
   const made = await (await call("users", { method: "POST", body: { name: "Lee", role: "caller" } })).json();

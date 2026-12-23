@@ -45,7 +45,8 @@ async function currentUser(req: Request): Promise<User | null> {
   }
   const f = hit.rec?.fields;
   if (!f || !f.Active || f["Code ID"] !== s.cid) return null;
-  return { id: s.uid, name: String(f.Name || "Team member"), role: f.Role === "manager" ? "manager" : "caller" };
+  const name = f.Shared ? String(s.name || f.Name || "Team member") : String(f.Name || "Team member");
+  return { id: s.uid, name, role: f.Role === "manager" ? "manager" : "caller" };
 }
 
 class HttpError extends Error {
@@ -91,9 +92,15 @@ export default async (req: Request, context: Context) => {
       const row = rows.find((r) => r.fields.Active && ids.includes(r.fields["Code ID"]) && checkCode(given, r.fields["Code Hash"]));
       if (!row) { await loginFailed(ip); await pause(1200); throw new HttpError(401, "That code isn't right. Check it with your manager."); }
       const cid = String(row.fields["Code ID"]);
+      let who = String(row.fields.Name || "");
+      if (row.fields.Shared) {
+        const first = String(b.name || "").trim().replace(/\s+/g, " ").slice(0, 40);
+        if (!first) return json({ ok: false, needsName: true });
+        who = first;
+      }
       await update(T.team, row.id, { "Last Login": new Date().toISOString() });
       const role = row.fields.Role === "manager" ? "manager" : "caller";
-      return json({ ok: true }, 200, { "Set-Cookie": setCookie(makeSession({ uid: row.id, role, name: String(row.fields.Name || ""), cid })) });
+      return json({ ok: true }, 200, { "Set-Cookie": setCookie(makeSession({ uid: row.id, role, name: who, cid })) });
     }
     if (resource === "logout" && method === "POST") return json({ ok: true }, 200, { "Set-Cookie": clearCookie() });
 
@@ -518,25 +525,36 @@ export default async (req: Request, context: Context) => {
         }
         throw new HttpError(500, "Could not make a unique code. Try again.");
       };
+      // A code you choose: at least 10 letters/numbers, not the setup code, not already in use.
+      const ownCode = async (raw: unknown, exceptId?: string) => {
+        const code = normalizeCode(raw);
+        if (code.length < 10) throw new HttpError(400, "Make the code at least 10 letters or numbers long.");
+        if (isSetupCode(code)) throw new HttpError(400, "That's the setup code. Pick a different one.");
+        const same = await list(T.team, { formula: `{Code ID}='${codeId(code)}'`, fields: ["Code ID", "Code Hash"] });
+        if (same.some((r) => r.id !== exceptId && r.fields["Code ID"] === codeId(code) && checkCode(code, r.fields["Code Hash"]))) {
+          throw new HttpError(409, "Another login already uses that code. Pick a different one.");
+        }
+        return code;
+      };
       if (!id && method === "GET") {
-        const rows = await list(T.team, { fields: ["Name", "Role", "Active", "Last Login"], sort: [{ field: "Name" }] });
-        return json({ me: user!.id, users: rows.map((r) => ({ id: r.id, name: r.fields.Name || "", role: r.fields.Role || "caller", active: !!r.fields.Active, lastLogin: r.fields["Last Login"] || null })) });
+        const rows = await list(T.team, { fields: ["Name", "Role", "Active", "Last Login", "Shared"], sort: [{ field: "Name" }] });
+        return json({ me: user!.id, users: rows.map((r) => ({ id: r.id, name: r.fields.Name || "", role: r.fields.Role || "caller", active: !!r.fields.Active, shared: !!r.fields.Shared, lastLogin: r.fields["Last Login"] || null })) });
       }
       if (!id && method === "POST") {
         const b = await body(req);
         const name = String(b.name || "").trim().slice(0, 60);
         if (!name) throw new HttpError(400, "Type the person's name");
-        const code = await freshCode();
-        await create(T.team, { Name: name, Role: b.role === "manager" ? "manager" : "caller", Active: true, "Code ID": codeId(code), "Code Hash": hashCode(code) });
-        return json({ ok: true, name, code });
+        const code = b.code ? await ownCode(b.code) : await freshCode();
+        await create(T.team, { Name: name, Role: b.role === "manager" ? "manager" : "caller", Active: true, Shared: !!b.shared, "Code ID": codeId(code), "Code Hash": hashCode(code) });
+        return json({ ok: true, name, code: b.code ? String(b.code).trim() : code });
       }
       if (id && /^rec[A-Za-z0-9]{14}$/.test(id) && method === "POST") {
         const b = await body(req);
         const row = await get(T.team, id);
         if (sub === "code") {
-          const code = await freshCode();
+          const code = b.code ? await ownCode(b.code, id) : await freshCode();
           await update(T.team, id, { "Code ID": codeId(code), "Code Hash": hashCode(code), Active: true });
-          return json({ ok: true, name: row.fields.Name, code });
+          return json({ ok: true, name: row.fields.Name, code: b.code ? String(b.code).trim() : code });
         }
         if (sub === "role") {
           if (!["manager", "caller"].includes(b.role)) throw new HttpError(400, "Role must be manager or caller");
