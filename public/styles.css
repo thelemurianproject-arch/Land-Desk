@@ -152,3 +152,7 @@ tbody tr:hover { background: var(--sand-2); }
 .bubble.in { background: var(--sand-2); border-radius: 14px 14px 4px 14px; }
 
 .who a { color: var(--sand); }
+
+.bigcode { font: 600 1.6rem/1.2 ui-monospace, monospace; letter-spacing: .08em; margin: .4rem 0; }
+.btn.small { padding: .3rem .6rem; font-size: .85rem; }
+tr.muted td { opacity: .55; }

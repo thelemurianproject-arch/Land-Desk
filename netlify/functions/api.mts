@@ -1,6 +1,6 @@
 import type { Config, Context } from "@netlify/functions";
-import { getUser, admin } from "@netlify/identity";
-import { timingSafeEqual } from "node:crypto";
+import { createHash } from "node:crypto";
+import { newCode, codeId, hashCode, checkCode, makeSession, readSession, cookieFrom, setCookie, clearCookie, isSetupCode, normalizeCode } from "../../lib/session.mts";
 import { T, list, get, update, create, createMany, updateMany, q, ConfigError } from "../../lib/airtable.mts";
 import {
   SkipConfigError, SkipApiError, skipConfigured, monthlyLimit, MAX_CREDITS_PER_LEAD,
@@ -14,14 +14,38 @@ import { runMail, findDueMail, mailMonthUsed } from "../../lib/mailrun.mts";
 import { cleanRow, dupKey, type CleanRow } from "../../lib/importlead.mts";
 import {
   CALLER_READ, PARCEL_EDITABLE, OWNER_EDITABLE, BUYER_EDITABLE,
-  pick, roleOf, buildCallLog,
+  pick, buildCallLog,
 } from "../../lib/policy.mts";
 
-const json = (data: unknown, status = 200) =>
+const json = (data: unknown, status = 200, extra: Record<string, string> = {}) =>
   new Response(JSON.stringify(data), {
     status,
-    headers: { "Content-Type": "application/json", "Cache-Control": "no-store" },
+    headers: { "Content-Type": "application/json", "Cache-Control": "no-store", ...extra },
   });
+
+type User = { id: string; name: string; role: "manager" | "caller" };
+const setupPrint = () => createHash("sha256").update(normalizeCode(process.env.SETUP_CODE || "")).digest("hex").slice(0, 12);
+const pause = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+// Who is calling: a valid signed cookie whose Team row is still active with the same code.
+// Turning someone off or giving them a new code ends their old sessions within a minute.
+const teamCache = new Map<string, { at: number; rec: any }>();
+async function currentUser(req: Request): Promise<User | null> {
+  const s = readSession(cookieFrom(req));
+  if (!s) return null;
+  if (s.uid === "setup") {
+    return (process.env.SETUP_CODE || "").length >= 12 && s.cid === setupPrint() ? { id: "setup", name: "Manager (setup code)", role: "manager" } : null;
+  }
+  let hit = teamCache.get(s.uid);
+  if (!hit || Date.now() - hit.at > 60_000 || process.env.NODE_ENV === "test") {
+    const rec = await get(T.team, s.uid).catch(() => null);
+    hit = { at: Date.now(), rec };
+    teamCache.set(s.uid, hit);
+  }
+  const f = hit.rec?.fields;
+  if (!f || !f.Active || f["Code ID"] !== s.cid) return null;
+  return { id: s.uid, name: String(f.Name || "Team member"), role: f.Role === "manager" ? "manager" : "caller" };
+}
 
 class HttpError extends Error {
   constructor(public status: number, message: string) { super(message); }
@@ -49,41 +73,35 @@ export default async (req: Request, _context: Context) => {
       if (origin && origin !== url.origin) throw new HttpError(403, "Bad origin");
     }
 
-    const user = await getUser();
-    const role = roleOf(user, process.env.MANAGER_EMAIL);
+    // --- Log in with an access code (public)
+    if (resource === "login" && method === "POST") {
+      const b = await body(req);
+      const given = normalizeCode(b.code);
+      if (isSetupCode(given)) {
+        return json({ ok: true }, 200, { "Set-Cookie": setCookie(makeSession({ uid: "setup", role: "manager", name: "Manager (setup code)", cid: setupPrint() })) });
+      }
+      const cid = codeId(given);
+      const rows = given.length === 12 ? await list(T.team, { formula: `AND({Code ID}='${cid}', {Active})` }) : [];
+      const row = rows.find((r) => r.fields.Active && r.fields["Code ID"] === cid && checkCode(given, r.fields["Code Hash"]));
+      if (!row) { await pause(1200); throw new HttpError(401, "That code isn't right. Check it with your manager."); }
+      await update(T.team, row.id, { "Last Login": new Date().toISOString() });
+      const role = row.fields.Role === "manager" ? "manager" : "caller";
+      return json({ ok: true }, 200, { "Set-Cookie": setCookie(makeSession({ uid: row.id, role, name: String(row.fields.Name || ""), cid })) });
+    }
+    if (resource === "logout" && method === "POST") return json({ ok: true }, 200, { "Set-Cookie": clearCookie() });
 
-    // --- Public-ish: who am I + setup status
+    const user = await currentUser(req);
+    const role = user?.role || null;
+
+    // --- Who am I (public)
     if (resource === "me") {
       return json({
-        user: user ? { id: user.id, email: user.email, name: user.name || user.email } : null,
+        user: user ? { id: user.id, name: user.name } : null,
         role,
         company: process.env.COMPANY_NAME || "[Company]",
         callback: process.env.CALLBACK_NUMBER || "[callback number]",
         missing: missingEnv(),
-        setupAvailable: (process.env.SETUP_CODE || "").length >= 12 && !!process.env.MANAGER_EMAIL,
       });
-    }
-
-    // --- One-time manager setup without email (needs SETUP_CODE set in Netlify)
-    if (resource === "setup" && method === "POST") {
-      const code = process.env.SETUP_CODE || "";
-      const email = (process.env.MANAGER_EMAIL || "").trim().toLowerCase();
-      if (code.length < 12 || !email) throw new HttpError(403, "Setup is turned off. Add a SETUP_CODE (12+ characters) in Netlify first.");
-      const b = await body(req);
-      const given = String(b.code || "");
-      const ok = given.length === code.length && timingSafeEqual(Buffer.from(given), Buffer.from(code));
-      if (!ok) { await new Promise((r) => setTimeout(r, 1500)); throw new HttpError(403, "That setup code is not right."); }
-      const password = String(b.password || "");
-      if (password.length < 10) throw new HttpError(400, "Use a password of at least 10 characters.");
-      let existing: any = null;
-      for (let page = 1; page <= 10 && !existing; page++) {
-        const batch = await admin.listUsers({ page, perPage: 100 });
-        existing = batch.find((u) => String(u.email || "").toLowerCase() === email);
-        if (batch.length < 100) break;
-      }
-      if (existing) await admin.updateUser(existing.id, { password, confirm: true, app_metadata: { roles: ["manager"] } });
-      else await admin.createUser({ email, password, data: { app_metadata: { roles: ["manager"] } } });
-      return json({ ok: true, email });
     }
 
     if (!user || !role) throw new HttpError(401, "Please log in");
@@ -112,7 +130,7 @@ export default async (req: Request, _context: Context) => {
       if (!isManager && f["Dial Status"] !== "READY") {
         throw new HttpError(409, "This lead is no longer in the Dial Queue. Refresh and take the next one.");
       }
-      const fields = buildCallLog(f, { ...input, caller: user.name || user.email }, new Date());
+      const fields = buildCallLog(f, { ...input, caller: user.name }, new Date());
       if (f["Status"] === "Ready to contact") fields["Status"] = "Contacted";
       await update(T.parcels, id, fields);
 
@@ -167,7 +185,7 @@ export default async (req: Request, _context: Context) => {
           testMode: String(process.env.LOB_API_KEY || "").startsWith("test_") });
       }
       if (id === "run" && method === "POST") {
-        return json(await runMail(8, user.email || "manager"));
+        return json(await runMail(8, user.name));
       }
     }
 
@@ -211,7 +229,7 @@ export default async (req: Request, _context: Context) => {
           throw e;
         }
         await update(T.owners, o.id, { "Texts Sent": d.number, "Last Text Date": today, "Contact Status": o.fields["Contact Status"] === "Not contacted" || !o.fields["Contact Status"] ? "Called" : o.fields["Contact Status"] });
-        await create(T.outreach, { Entry: `Text ${d.number}/2 · ${o.fields["Owner Name"] || ""}`.slice(0, 100), Date: today, Channel: "Text", Owner: [o.id], Parcel: [p.id], Notes: `Sent by ${user.email}: ${text}` });
+        await create(T.outreach, { Entry: `Text ${d.number}/2 · ${o.fields["Owner Name"] || ""}`.slice(0, 100), Date: today, Channel: "Text", Owner: [o.id], Parcel: [p.id], Notes: `Sent by ${user.name}: ${text}` });
         return json({ ok: true });
       }
       if (id === "replies" && method === "GET") {
@@ -230,7 +248,7 @@ export default async (req: Request, _context: Context) => {
         if (!to) throw new HttpError(400, "Phone number isn't a valid US number");
         await sendText(to, text);
         await update(T.owners, o.id, { "Last Text Date": today });
-        await create(T.outreach, { Entry: `Text reply sent · ${o.fields["Owner Name"] || ""}`.slice(0, 100), Date: today, Channel: "Text", Owner: [o.id], Notes: `Sent by ${user.email}: ${text}` });
+        await create(T.outreach, { Entry: `Text reply sent · ${o.fields["Owner Name"] || ""}`.slice(0, 100), Date: today, Channel: "Text", Owner: [o.id], Notes: `Sent by ${user.name}: ${text}` });
         return json({ ok: true });
       }
     }
@@ -344,7 +362,7 @@ export default async (req: Request, _context: Context) => {
         await updateMany(T.owners, ownerUpdates);
         await updateMany(T.parcels, parcelUpdates);
         if (jobs.length) {
-          await create(T.skiplog, { Run: `${etToday} · ${jobs.length} leads`, Date: etToday, "Leads Sent": jobs.length, Hits: hits, "Credits Used": credits, "Run By": user.email || "" });
+          await create(T.skiplog, { Run: `${etToday} · ${jobs.length} leads`, Date: etToday, "Leads Sent": jobs.length, Hits: hits, "Credits Used": credits, "Run By": user.name });
         }
         return json({ results, credits, used: used + credits, limit: monthlyLimit() });
       }
@@ -465,35 +483,48 @@ export default async (req: Request, _context: Context) => {
       });
     }
 
-    // --- Users and roles (Netlify Identity admin API)
-    if (resource === "users" && !id && method === "GET") {
-      const users = await admin.listUsers();
-      return json({
-        users: users.map((u) => ({
-          id: u.id, email: u.email, name: u.name, roles: u.roles || [],
-          lastSignInAt: u.lastSignInAt, invitedAt: u.invitedAt, confirmedAt: u.confirmedAt,
-        })),
-      });
-    }
-    if (resource === "users" && !id && method === "POST") {
-      const b = await body(req);
-      const email = String(b.email || "").trim().toLowerCase();
-      const password = String(b.password || "");
-      const newRole = b.role === "manager" ? "manager" : "caller";
-      if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) throw new HttpError(400, "Enter a valid email address");
-      if (password.length < 10) throw new HttpError(400, "Temporary password must be at least 10 characters");
-      try {
-        await admin.createUser({ email, password, data: { app_metadata: { roles: [newRole] } } });
-      } catch (e: any) {
-        throw new HttpError(409, /exist|already/i.test(String(e?.message)) ? "Someone with that email already has an account." : `Could not create the account: ${e?.message || "unknown error"}`);
+    // --- Team: access codes (manager only; enforced above)
+    if (resource === "users") {
+      const freshCode = async () => {
+        for (let i = 0; i < 5; i++) {
+          const code = newCode();
+          const clash = await list(T.team, { formula: `{Code ID}='${codeId(code)}'`, fields: ["Code ID"] });
+          if (!clash.some((r) => r.fields["Code ID"] === codeId(code))) return code;
+        }
+        throw new HttpError(500, "Could not make a unique code. Try again.");
+      };
+      if (!id && method === "GET") {
+        const rows = await list(T.team, { fields: ["Name", "Role", "Active", "Last Login"], sort: [{ field: "Name" }] });
+        return json({ me: user!.id, users: rows.map((r) => ({ id: r.id, name: r.fields.Name || "", role: r.fields.Role || "caller", active: !!r.fields.Active, lastLogin: r.fields["Last Login"] || null })) });
       }
-      return json({ ok: true });
-    }
-    if (resource === "users" && id && sub === "role" && method === "POST") {
-      const b = await body(req);
-      if (!["manager", "caller"].includes(b.role)) throw new HttpError(400, "Role must be manager or caller");
-      await admin.updateUser(id, { app_metadata: { roles: [b.role] } });
-      return json({ ok: true, note: "Takes effect the next time this person logs in." });
+      if (!id && method === "POST") {
+        const b = await body(req);
+        const name = String(b.name || "").trim().slice(0, 60);
+        if (!name) throw new HttpError(400, "Type the person's name");
+        const code = await freshCode();
+        await create(T.team, { Name: name, Role: b.role === "manager" ? "manager" : "caller", Active: true, "Code ID": codeId(code), "Code Hash": hashCode(code) });
+        return json({ ok: true, name, code });
+      }
+      if (id && /^rec[A-Za-z0-9]{14}$/.test(id) && method === "POST") {
+        const b = await body(req);
+        const row = await get(T.team, id);
+        if (sub === "code") {
+          const code = await freshCode();
+          await update(T.team, id, { "Code ID": codeId(code), "Code Hash": hashCode(code), Active: true });
+          return json({ ok: true, name: row.fields.Name, code });
+        }
+        if (sub === "role") {
+          if (!["manager", "caller"].includes(b.role)) throw new HttpError(400, "Role must be manager or caller");
+          if (id === user!.id && b.role !== "manager") throw new HttpError(409, "You can't remove your own manager access.");
+          await update(T.team, id, { Role: b.role });
+          return json({ ok: true, note: "Takes effect within a minute." });
+        }
+        if (sub === "active") {
+          if (id === user!.id && !b.active) throw new HttpError(409, "You can't turn off your own access.");
+          await update(T.team, id, { Active: !!b.active });
+          return json({ ok: true });
+        }
+      }
     }
 
     throw new HttpError(404, "Not found");

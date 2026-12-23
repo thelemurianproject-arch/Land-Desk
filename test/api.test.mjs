@@ -1,7 +1,7 @@
 // End-to-end tests of the API function with a fake Airtable and fake logins.
 import { test, beforeEach } from "node:test";
 import assert from "node:assert/strict";
-import { setUser } from "./mock-identity.mjs";
+import { makeSession } from "../lib/session.mts";
 import { buildCallLog, addBusinessDays, todayET } from "../lib/policy.mts";
 
 process.env.AIRTABLE_TOKEN = "test-token";
@@ -71,15 +71,27 @@ globalThis.fetch = async (url, init = {}) => {
   if (method === "PATCH") for (const r of body.records) Object.assign(tbl[r.id], r.fields);
   let n = 0;
   return ok({ records: body.records.map((r) => {
-    const id = r.id || `recNEW${Object.keys(tbl).length + (++n)}`;
+    const id = r.id || (`recNEW${Object.keys(tbl).length + (++n)}` + "00000000000000").slice(0, 17);
     if (method === "POST") { tbl[id] = { ...r.fields }; db[table] = tbl; }
     return { id, fields: r.fields };
   }) });
 };
 
+// Log in as a team member: an active Team row plus a signed session cookie.
+const TEAM = "tblxMlUGPvbiKhDNw";
+let cookie = null;
+function setUser(u) {
+  if (!u) { cookie = null; return; }
+  const id = ("recTEAM" + String(u.id).replace(/\W/g, "") + "0000000000").slice(0, 17);
+  const role = u.roles?.includes("manager") ? "manager" : "caller";
+  db[TEAM] = db[TEAM] || {};
+  db[TEAM][id] = { Name: u.name || u.email, Role: role, Active: true, "Code ID": "TEST" };
+  cookie = `ld_session=${makeSession({ uid: id, role, name: u.name || u.email, cid: "TEST" })}`;
+  return id;
+}
 const call = (path, opts = {}) => handler(new Request(`https://app.test/api/${path}`, {
   method: opts.method || "GET",
-  headers: { "Content-Type": "application/json", origin: "https://app.test" },
+  headers: { "Content-Type": "application/json", origin: "https://app.test", ...(cookie ? { cookie } : {}) },
   body: opts.body ? JSON.stringify(opts.body) : undefined,
 }), {});
 
@@ -149,13 +161,22 @@ test("caller cannot write extra fields through the call log", async () => {
   assert.equal(fields.Status, "Contacted");
 });
 
-test("manager email gets manager access even without a role", async () => {
-  setUser({ id: "u2", email: "Boss@Example.com", roles: [] });
-  const r = await call("parcels");
-  assert.equal(r.status, 200);
+test("turning someone off or giving a new code ends their session; forged cookies fail", async () => {
+  const id = setUser({ id: "u2", email: "boss@example.com", roles: ["manager"] });
+  assert.equal((await call("parcels")).status, 200);
   const me = await (await call("me")).json();
   assert.equal(me.role, "manager");
   assert.equal(me.company, "Test Land Co");
+  db[TEAM][id].Active = false;
+  assert.equal((await call("parcels")).status, 401);
+  db[TEAM][id].Active = true; db[TEAM][id]["Code ID"] = "NEW1";
+  assert.equal((await call("parcels")).status, 401);
+  db[TEAM][id]["Code ID"] = "TEST";
+  const [data, sig] = cookie.split("=")[1].split(".");
+  const forged = Buffer.from(JSON.stringify({ ...JSON.parse(Buffer.from(data, "base64url")), exp: 9999999999 })).toString("base64url");
+  cookie = `ld_session=${forged}.${sig}`;
+  assert.equal((await (await call("me")).json()).user, null);
+  assert.equal((await call("parcels")).status, 401);
 });
 
 test("manager edits are limited to editable fields", async () => {
@@ -407,37 +428,57 @@ test("STOP reply opts the owner out of calls and texts", async () => {
   assert.equal(db.tblG2XwXNuby6fU8W.recO1AAAAAAAAAAAA["Contact Status"], "Do not contact");
 });
 
-// ---------- login without email ----------
-test("manager setup: off without a code, refuses wrong code, creates or fixes the manager", async () => {
+// ---------- access-code login ----------
+const loginWith = async (code) => {
+  const r = await handler(new Request("https://app.test/api/login", { method: "POST", headers: { "Content-Type": "application/json", origin: "https://app.test" }, body: JSON.stringify({ code }) }), {});
+  const set = r.headers.get("set-cookie") || "";
+  return { status: r.status, cookie: set.split(";")[0], set };
+};
+
+test("setup code logs in as manager only while SETUP_CODE is set", async () => {
   setUser(null);
-  globalThis.__idUsers.length = 0;
   delete process.env.SETUP_CODE;
-  assert.equal((await call("setup", { method: "POST", body: { code: "x", password: "longenough1" } })).status, 403);
-  process.env.SETUP_CODE = "forest-river-2027";
-  assert.equal((await (await call("me")).json()).setupAvailable, true);
-  assert.equal((await call("setup", { method: "POST", body: { code: "wrong-code-here!!", password: "longenough1" } })).status, 403);
-  assert.equal((await call("setup", { method: "POST", body: { code: "forest-river-2027", password: "short" } })).status, 400);
-  const r = await call("setup", { method: "POST", body: { code: "forest-river-2027", password: "longenough1" } });
-  assert.equal(r.status, 200);
-  assert.equal(globalThis.__idUsers[0].email, "boss@example.com");
-  assert.deepEqual(globalThis.__idUsers[0].app_metadata.roles, ["manager"]);
-  // a stuck invited account gets its password set and confirmed instead of a duplicate
-  globalThis.__idUsers[0].password = "old";
-  await call("setup", { method: "POST", body: { code: "forest-river-2027", password: "anotherlong1" } });
-  assert.equal(globalThis.__idUsers.length, 1);
-  assert.equal(globalThis.__idUsers[0].password, "anotherlong1");
-  assert.equal(globalThis.__idUsers[0].confirm, true);
+  assert.equal((await loginWith("moonland-reset-2026")).status, 401);
+  process.env.SETUP_CODE = "moonland-reset-2026";
+  const ok = await loginWith("MOONLAND RESET 2026"); // case and dashes don't matter
+  assert.equal(ok.status, 200);
+  assert.match(ok.set, /HttpOnly/); assert.match(ok.set, /Secure/); assert.match(ok.set, /SameSite=Strict/);
+  cookie = ok.cookie;
+  assert.equal((await (await call("me")).json()).role, "manager");
+  process.env.SETUP_CODE = "a-different-code-now";
+  assert.equal((await (await call("me")).json()).user, null); // changing the code ends that session
   delete process.env.SETUP_CODE;
 });
 
-test("only managers can create accounts, and new callers are callers", async () => {
-  globalThis.__idUsers.length = 0;
+test("manager makes a code, the person logs in with it, a new code replaces it, turn off blocks it", async () => {
   setUser({ id: "u1", email: "caller@example.com", roles: ["caller"] });
-  assert.equal((await call("users", { method: "POST", body: { email: "x@y.com", password: "longenough1" } })).status, 403);
+  assert.equal((await call("users", { method: "POST", body: { name: "Ana" } })).status, 403);
   setUser({ id: "u2", email: "boss@example.com", roles: ["manager"] });
-  assert.equal((await call("users", { method: "POST", body: { email: "ana@example.com", password: "Land-abcd-efgh" } })).status, 200);
-  assert.deepEqual(globalThis.__idUsers[0].app_metadata.roles, ["caller"]);
-  assert.equal((await call("users", { method: "POST", body: { email: "ana@example.com", password: "Land-abcd-efgh" } })).status, 409);
+  const made = await (await call("users", { method: "POST", body: { name: "Ana", role: "caller" } })).json();
+  assert.match(made.code, /^[2-9A-Z]{4}-[2-9A-Z]{4}-[2-9A-Z]{4}$/);
+  const row = Object.entries(db[TEAM]).find(([, f]) => f.Name === "Ana");
+  assert.ok(!JSON.stringify(row[1]).includes(made.code.replace(/-/g, ""))); // only a hash is stored
+  assert.equal((await loginWith("WRNG-WRNG-WRNG")).status, 401);
+  const ana = await loginWith(made.code.toLowerCase());
+  assert.equal(ana.status, 200);
+  cookie = ana.cookie;
+  const me = await (await call("me")).json();
+  assert.deepEqual([me.user.name, me.role], ["Ana", "caller"]);
+  assert.equal((await call("parcels")).status, 403);
+  // new code: old one stops working, old session ends
+  setUser({ id: "u2", email: "boss@example.com", roles: ["manager"] });
+  const fresh = await (await call(`users/${row[0]}/code`, { method: "POST" })).json();
+  assert.equal((await loginWith(made.code)).status, 401);
+  cookie = ana.cookie;
+  assert.equal((await (await call("me")).json()).user, null);
+  assert.equal((await loginWith(fresh.code)).status, 200);
+  // turned off: can't log in
+  setUser({ id: "u2", email: "boss@example.com", roles: ["manager"] });
+  await call(`users/${row[0]}/active`, { method: "POST", body: { active: false } });
+  assert.equal((await loginWith(fresh.code)).status, 401);
+  // can't lock yourself out
+  const bossId = Object.entries(db[TEAM]).find(([, f]) => f.Name === "boss@example.com")[0];
+  assert.equal((await call(`users/${bossId}/active`, { method: "POST", body: { active: false } })).status, 409);
 });
 
 // ---------- full workflow: one lead from upload to call, mail and text ----------

@@ -11,6 +11,7 @@ export const T = {
   counties: "tblaH6TliweNqHd9x",
   scanlog: "tblYeq0eM468QV6Mc",
   skiplog: "tblWhQs6qC0bMcsUI",
+  team: "tblxMlUGPvbiKhDNw",
 } as const;
 
 export class ConfigError extends Error {}

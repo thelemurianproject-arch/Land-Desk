@@ -1,7 +1,3 @@
-import {
-  login, logout, getUser, handleAuthCallback, acceptInvite,
-  requestPasswordRecovery, updateUser, refreshSession,
-} from "@netlify/identity";
 import { RULES, TRACKS, VOICEMAIL, DISCOVERY, OBJECTIONS, trackKey, fill } from "./scripts.js";
 import { parseCSV, TARGETS, autoMap, buildRows } from "./importer.js";
 
@@ -26,7 +22,7 @@ const $app = () => document.getElementById("app");
 function mount(...nodes) { const a = $app(); a.replaceChildren(...nodes); window.scrollTo(0, 0); }
 
 // ---------- state
-const S = { user: null, role: null, company: "[Company]", callback: "[callback number]", missing: [], setupAvailable: false };
+const S = { user: null, role: null, company: "[Company]", callback: "[callback number]", missing: [] };
 
 // ---------- API
 async function api(path, opts = {}) {
@@ -37,7 +33,7 @@ async function api(path, opts = {}) {
     credentials: "same-origin",
   });
   const data = await res.json().catch(() => ({}));
-  if (res.status === 401) { await refreshSession().catch(() => null); }
+  if (res.status === 401 && path !== "login" && S.user) { S.user = null; loginScreen("You were logged out. Enter your code again."); }
   if (!res.ok) { const e = new Error(data.error || `Error ${res.status}`); e.setup = data.setup; throw e; }
   return data;
 }
@@ -82,8 +78,8 @@ function shell(title, ...content) {
     h("header", { class: "top" },
       h("div", { class: "brand" }, h("span", { class: "leaf" }, "❦"), " ", S.company),
       h("div", { class: "clock", id: "clock" }, clockText()),
-      h("div", { class: "who" }, h("a", { href: "#/account", class: "acct" }, S.user?.email || ""), " ",
-        h("button", { class: "link", onclick: async () => { await logout().catch(() => null); location.hash = "#/"; location.reload(); } }, "Log out"))),
+      h("div", { class: "who" }, h("a", { href: "#/account", class: "acct" }, S.user?.name || ""), " ",
+        h("button", { class: "link", onclick: async () => { await api("logout", { method: "POST" }).catch(() => null); location.hash = "#/"; location.reload(); } }, "Log out"))),
     nav(),
     h("main", { class: "main" }, h("h1", {}, title), ...content));
 }
@@ -91,65 +87,21 @@ setInterval(() => { const c = document.getElementById("clock"); if (c) c.textCon
 
 // ---------- auth screens
 function loginScreen(msg) {
-  const email = h("input", { type: "email", placeholder: "Email", autocomplete: "username", required: true });
-  const pass = h("input", { type: "password", placeholder: "Password", autocomplete: "current-password", required: true });
+  const code = h("input", { type: "password", placeholder: "Access code", autocomplete: "current-password", autocapitalize: "characters", spellcheck: "false", required: true });
   const err = h("div", { class: "form-error" }, msg || "");
+  const btn = h("button", { class: "btn primary", type: "submit" }, "Log in");
   const form = h("form", {
     class: "card auth", onsubmit: async (e) => {
-      e.preventDefault(); err.textContent = "";
-      try { await login(email.value.trim(), pass.value); await boot(); }
-      catch (x) { err.textContent = x?.message?.includes("Identity") ? "Logins aren't switched on yet. The owner needs to enable Identity in Netlify." : "Email or password is incorrect."; }
+      e.preventDefault(); err.textContent = ""; btn.disabled = true;
+      try { await api("login", { method: "POST", body: { code: code.value } }); await boot(); }
+      catch (x) { err.textContent = x.message; btn.disabled = false; }
     },
   },
     h("h1", {}, S.company),
     h("p", { class: "muted" }, "Land acquisition team login"),
-    email, pass, h("button", { class: "btn primary", type: "submit" }, "Log in"), err,
-    h("button", {
-      class: "link", type: "button", onclick: async () => {
-        if (!email.value) { err.textContent = "Type your email first, then tap Forgot password."; return; }
-        try { await requestPasswordRecovery(email.value.trim()); err.textContent = "Check your email for a reset link."; }
-        catch (x) { err.textContent = x?.status === 429 ? "Too many requests. Wait 15 minutes and check your inbox." : "Couldn't send the reset email."; }
-      },
-    }, "Forgot password?"),
-    h("p", { class: "muted small" }, "Access is invite-only. Ask the manager for an account."),
-    S.setupAvailable ? h("button", { class: "link", type: "button", onclick: managerSetupScreen }, "First-time setup (manager)") : null,
-    inviteBox());
+    code, btn, err,
+    h("p", { class: "muted small" }, "Enter the access code your manager gave you. Lost it? Ask your manager for a new one."));
   mount(h("div", { class: "center" }, form));
-}
-// Some email apps drop the "#..." part of links. This lets people paste the link instead.
-const TOKEN_RE = /(invite_token|recovery_token|confirmation_token)=([A-Za-z0-9_\-.]+)/;
-function moveTokenToHash(text) {
-  const m = String(text || "").match(TOKEN_RE);
-  if (!m) return false;
-  history.replaceState(null, "", `/#${m[1]}=${m[2]}`);
-  return true;
-}
-function inviteBox() {
-  const link = h("input", { type: "url", placeholder: "Paste the link from your invite or reset email" });
-  const msg = h("div", { class: "form-error" });
-  return h("details", { class: "invitebox" },
-    h("summary", {}, "Have an invite or reset email? Tap here"),
-    h("p", { class: "small muted" }, "In the email, press and hold the button, choose Copy Link, then paste it below."),
-    link,
-    h("button", { class: "btn", type: "button", onclick: () => {
-      if (!moveTokenToHash(link.value)) { msg.textContent = "That doesn't look like the link from the email. Copy the link from the button in the email and try again."; return; }
-      boot();
-    } }, "Continue"),
-    msg);
-}
-function setPasswordScreen(title, onSet) {
-  const p1 = h("input", { type: "password", placeholder: "New password (8+ characters)", autocomplete: "new-password" });
-  const p2 = h("input", { type: "password", placeholder: "Repeat password", autocomplete: "new-password" });
-  const err = h("div", { class: "form-error" });
-  mount(h("div", { class: "center" }, h("form", {
-    class: "card auth", onsubmit: async (e) => {
-      e.preventDefault();
-      if (p1.value.length < 8) return (err.textContent = "Use at least 8 characters.");
-      if (p1.value !== p2.value) return (err.textContent = "Passwords don't match.");
-      try { await onSet(p1.value); history.replaceState(null, "", "/"); await boot(); }
-      catch (x) { err.textContent = x?.message || "That link may have expired. Ask the manager for a new one."; }
-    },
-  }, h("h1", {}, title), p1, p2, h("button", { class: "btn primary", type: "submit" }, "Save password"), err)));
 }
 function setupScreen() {
   const labels = {
@@ -162,41 +114,11 @@ function setupScreen() {
     h("ul", {}, (S.missing.length ? S.missing : ["AIRTABLE_TOKEN"]).map((k) => h("li", {}, h("code", {}, k), " - ", labels[k] || k))));
 }
 
-// One-time manager setup with the SETUP_CODE from Netlify (no email needed).
-function managerSetupScreen() {
-  const code = h("input", { type: "password", placeholder: "Setup code from Netlify", autocomplete: "off" });
-  const p1 = h("input", { type: "password", placeholder: "Choose a password (10+ characters)", autocomplete: "new-password" });
-  const p2 = h("input", { type: "password", placeholder: "Repeat password", autocomplete: "new-password" });
-  const err = h("div", { class: "form-error" });
-  mount(h("div", { class: "center" }, h("form", {
-    class: "card auth", onsubmit: async (e) => {
-      e.preventDefault(); err.textContent = "";
-      if (p1.value.length < 10) return (err.textContent = "Use at least 10 characters.");
-      if (p1.value !== p2.value) return (err.textContent = "Passwords don't match.");
-      try {
-        const r = await api("setup", { method: "POST", body: { code: code.value, password: p1.value } });
-        await login(r.email, p1.value);
-        toast("Manager account ready. Now remove SETUP_CODE in Netlify.");
-        await boot();
-      } catch (x) { err.textContent = x.message; }
-    },
-  }, h("h1", {}, "Manager setup"),
-    h("p", { class: "muted" }, "Type the setup code you saved in Netlify and choose your password. This creates the manager account for the manager email set in Netlify."),
-    code, p1, p2, h("button", { class: "btn primary", type: "submit" }, "Create my account"), err,
-    h("button", { class: "link", type: "button", onclick: () => loginScreen() }, "Back to login"))));
-}
-
 function accountView() {
-  const p1 = h("input", { type: "password", placeholder: "New password (10+ characters)", autocomplete: "new-password" });
-  const p2 = h("input", { type: "password", placeholder: "Repeat new password", autocomplete: "new-password" });
-  const err = h("div", { class: "form-error" });
-  mount(shell("My account", h("form", { class: "card", onsubmit: async (e) => {
-    e.preventDefault(); err.textContent = "";
-    if (p1.value.length < 10) return (err.textContent = "Use at least 10 characters.");
-    if (p1.value !== p2.value) return (err.textContent = "Passwords don't match.");
-    try { await updateUser({ password: p1.value }); p1.value = p2.value = ""; toast("Password changed."); }
-    catch (x) { err.textContent = x?.message || "Could not change the password. Log out and back in, then try again."; }
-  } }, h("h3", {}, "Change your password"), h("p", { class: "muted small" }, S.user?.email || ""), p1, p2, h("button", { class: "btn primary", type: "submit" }, "Save new password"), err)));
+  mount(shell("My account", h("div", { class: "card" },
+    h("h3", {}, S.user?.name || ""),
+    h("p", {}, `Role: ${S.role}`),
+    h("p", { class: "muted small" }, "You log in with your access code. Keep it private: anyone with your code can log in as you. If you lose it or think someone saw it, ask your manager for a new one. The old code stops working right away."))));
 }
 
 // ---------- CALLER: Dial Queue
@@ -822,42 +744,55 @@ async function sourcesView() {
       f["Access Notes"] ? h("p", { class: "small" }, f["Access Notes"]) : null); })));
 }
 
-function addPersonCard() {
-  const tempPw = () => { const a = new Uint32Array(3); crypto.getRandomValues(a); return "Land-" + Array.from(a, (n) => n.toString(36).slice(0, 4)).join("-"); };
-  const email = h("input", { type: "email", placeholder: "Their email" });
-  const role = h("select", {}, h("option", { value: "caller" }, "Caller"), h("option", { value: "manager" }, "Manager"));
-  const pw = h("input", { type: "text", value: tempPw() });
-  const out = h("div");
-  return h("form", { class: "card", onsubmit: async (e) => {
-    e.preventDefault(); out.replaceChildren();
-    try {
-      await api("users", { method: "POST", body: { email: email.value, password: pw.value, role: role.value } });
-      out.replaceChildren(h("div", { class: "note" },
-        h("b", {}, "Account created. Send them these three things privately:"),
-        h("ol", {}, h("li", {}, location.origin), h("li", {}, `Email: ${email.value.trim()}`), h("li", {}, `Temporary password: ${pw.value}`)),
-        h("p", { class: "small" }, "Ask them to change the password right away: tap their email at the top of the app → Change your password.")));
-      email.value = ""; pw.value = tempPw();
-      setTimeout(() => usersViewRefresh && usersViewRefresh(), 0);
-    } catch (x) { out.replaceChildren(h("p", { class: "form-error" }, x.message)); }
-  } }, h("h3", {}, "Add a person"),
-    h("p", { class: "muted small" }, "Creates their login right away, with no invite email. You give them the temporary password."),
-    h("div", { class: "formgrid" }, h("label", {}, h("span", {}, "Email"), email), h("label", {}, h("span", {}, "Role"), role), h("label", {}, h("span", {}, "Temporary password"), pw)),
-    h("button", { class: "btn primary", type: "submit" }, "Create account"), out);
+function codeCard(name, code) {
+  return h("div", { class: "note" },
+    h("b", {}, `Access code for ${name}:`),
+    h("p", { class: "bigcode" }, code),
+    h("p", {}, "Send them these two things privately (not in a group chat):"),
+    h("ol", {}, h("li", {}, location.origin), h("li", {}, `Code: ${code}`)),
+    h("p", { class: "small" }, "This is the only time the code is shown. Copy it now. If it's lost, tap New code on their row."),
+    h("button", { class: "btn", type: "button", onclick: () => navigator.clipboard?.writeText(`${location.origin}\nYour access code: ${code}`).then(() => toast("Copied.")) }, "Copy link and code"));
 }
-let usersViewRefresh = null;
+function addPersonCard(out) {
+  const name = h("input", { type: "text", placeholder: "Their name" });
+  const role = h("select", {}, h("option", { value: "caller" }, "Caller"), h("option", { value: "manager" }, "Manager"));
+  const err = h("p", { class: "form-error" });
+  return h("form", { class: "card", onsubmit: async (e) => {
+    e.preventDefault(); err.textContent = "";
+    try {
+      const r = await api("users", { method: "POST", body: { name: name.value, role: role.value } });
+      name.value = "";
+      await usersView(codeCard(r.name, r.code));
+    } catch (x) { err.textContent = x.message; }
+  } }, h("h3", {}, "Add a person"),
+    h("p", { class: "muted small" }, "Makes their access code right away. No email needed."),
+    h("div", { class: "formgrid" }, h("label", {}, h("span", {}, "Name"), name), h("label", {}, h("span", {}, "Role"), role)),
+    h("button", { class: "btn primary", type: "submit" }, "Create access code"), err);
+}
 
-async function usersView() {
-  usersViewRefresh = null;
+async function usersView(topNote) {
   mount(shell("Users", loading()));
-  let users; try { users = (await api("users")).users; } catch (e) { return mount(shell("Users", errorBox(e))); }
+  let data; try { data = await api("users"); } catch (e) { return mount(shell("Users", errorBox(e))); }
+  const twoTap = (label, confirm, run) => { let armed = false; const b = h("button", { class: "btn small", type: "button", onclick: async () => {
+    if (!armed) { armed = true; b.textContent = confirm; return; }
+    b.disabled = true; try { await run(); } catch (x) { toast(x.message, "bad"); b.disabled = false; }
+  } }, label); return b; };
   mount(shell("Users",
+    topNote || null,
     addPersonCard(),
-    h("p", { class: "note" }, "Role changes take effect the next time that person logs in. To remove someone, delete them in Netlify → Users and sign-in → People."),
-    h("div", { class: "tablewrap" }, h("table", {}, h("thead", {}, h("tr", {}, ["Email", "Role", "Last login"].map((c) => h("th", {}, c)))),
-      h("tbody", {}, users.map((u) => h("tr", {}, h("td", {}, u.email || ""),
-        h("td", {}, h("select", { onchange: async (e) => { try { const r = await api(`users/${u.id}/role`, { method: "POST", body: { role: e.target.value } }); toast(r.note || "Role updated."); } catch (x) { toast(x.message, "bad"); } } },
-          ["caller", "manager"].map((r) => h("option", { value: r, selected: (u.roles || []).includes(r) ? true : null }, r)))),
-        h("td", {}, u.lastSignInAt ? new Date(u.lastSignInAt).toLocaleString() : u.confirmedAt ? "never" : "invite pending"))))))));
+    data.users.length ? null : h("p", { class: "note" }, "You're logged in with the setup code. Add yourself as a manager first, log in with your new code, then delete SETUP_CODE in Netlify."),
+    h("div", { class: "tablewrap" }, h("table", {}, h("thead", {}, h("tr", {}, ["Name", "Role", "Last login", "Access", ""].map((c) => h("th", {}, c)))),
+      h("tbody", {}, data.users.map((u) => h("tr", { class: u.active ? "" : "muted" },
+        h("td", {}, u.name, u.id === data.me ? " (you)" : ""),
+        h("td", {}, h("select", { onchange: async (e) => { try { const r = await api(`users/${u.id}/role`, { method: "POST", body: { role: e.target.value } }); toast(r.note || "Role updated."); } catch (x) { toast(x.message, "bad"); usersView(); } } },
+          ["caller", "manager"].map((r) => h("option", { value: r, selected: u.role === r ? true : null }, r)))),
+        h("td", {}, u.lastLogin ? new Date(u.lastLogin).toLocaleString() : "never"),
+        h("td", {}, u.active ? "On" : "Off"),
+        h("td", {},
+          twoTap("New code", "Tap again: old code stops", async () => { const r = await api(`users/${u.id}/code`, { method: "POST" }); await usersView(codeCard(r.name, r.code)); }), " ",
+          u.active
+            ? twoTap("Turn off", "Tap again to turn off", async () => { await api(`users/${u.id}/active`, { method: "POST", body: { active: false } }); toast(`${u.name} can't log in now.`); usersView(); })
+            : h("button", { class: "btn small", type: "button", onclick: async () => { try { await api(`users/${u.id}/active`, { method: "POST", body: { active: true } }); usersView(); } catch (x) { toast(x.message, "bad"); } } }, "Turn on")))))))));
 }
 
 // ---------- router
@@ -888,16 +823,8 @@ async function route() {
 window.addEventListener("hashchange", () => route());
 
 async function boot() {
-  // Accept tokens that arrive as ?invite_token=... as well as #invite_token=...
-  if (!location.hash && TOKEN_RE.test(location.search)) moveTokenToHash(location.search);
-  try {
-    const cb = await handleAuthCallback();
-    if (cb?.type === "invite" && cb.token) return setPasswordScreen("Welcome! Choose your password", (pw) => acceptInvite(cb.token, pw).then(() => null));
-    if (cb?.type === "recovery") return setPasswordScreen("Set a new password", (pw) => updateUser({ password: pw }));
-  } catch (e) { return loginScreen(e?.message?.includes("Identity") ? "Logins aren't switched on yet." : "That link has expired. Ask for a new one."); }
-  S.user = await getUser().catch(() => null);
   const me = await api("me").catch(() => null);
-  if (me) { S.role = me.role; S.company = me.company; S.callback = me.callback; S.missing = me.missing || []; S.setupAvailable = !!me.setupAvailable; if (!me.user) S.user = null; }
+  if (me) { S.user = me.user; S.role = me.role; S.company = me.company; S.callback = me.callback; S.missing = me.missing || []; }
   document.title = `${S.company} · Land Desk`;
   route();
 }
