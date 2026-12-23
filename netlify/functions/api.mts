@@ -270,7 +270,12 @@ export default async (req: Request, _context: Context) => {
       if (id === "approve" && method === "POST") {
         const ids = await ownerIdsWaiting();
         await updateMany(T.owners, ids.map((oid) => ({ id: oid, fields: { "DNC Status": "Clear" } })));
-        return json({ approved: ids.length });
+        // Their new leads move straight to the callers (and into the mail sequence).
+        const set = new Set(ids);
+        const ready = ids.length ? (await list(T.parcels, { formula: `{Status}='New lead'`, fields: ["Owner", "Status"] }))
+          .filter((p) => p.fields.Status === "New lead" && set.has((p.fields.Owner || [])[0])) : [];
+        await updateMany(T.parcels, ready.map((p) => ({ id: p.id, fields: { Status: "Ready to contact" } })));
+        return json({ approved: ids.length, moved: ready.length });
       }
       if (!id && method === "POST") {
         const b = await body(req);

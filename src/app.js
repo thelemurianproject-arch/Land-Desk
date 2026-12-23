@@ -613,12 +613,12 @@ function approveBanner(after) {
     const btn = h("button", { class: "btn primary", type: "button", onclick: async () => {
       if (!armed) { armed = true; btn.textContent = `Tap again to mark ${st.waiting} numbers Clear`; return; }
       btn.disabled = true;
-      try { const r = await api("skiptrace/approve", { method: "POST" }); toast(`${r.approved} owners cleared for calling.`); after && after(); }
+      try { const r = await api("skiptrace/approve", { method: "POST" }); toast(`${r.approved} owners cleared. ${r.moved} leads moved to Ready to contact.`); after && after(); }
       catch (x) { toast(x.message, "bad"); btn.disabled = false; }
     } }, `Approve ${st.waiting} clean numbers`);
     box.replaceChildren(h("div", { class: "card" },
       h("h3", {}, `${st.waiting} skip-traced numbers passed every check`),
-      h("p", {}, "Each one was checked against the national and state Do Not Call lists and the litigator list, and none of them matched. Approving marks them DNC Clear so callers can reach them."),
+      h("p", {}, "Each one was checked against the national and state Do Not Call lists and the litigator list, and none of them matched. Approving marks them DNC Clear and moves their new leads to Ready to contact, so they show up for callers right away."),
       h("p", { class: "muted small" }, "You can also open any owner below and approve them one at a time by setting DNC Status to Clear."),
       btn));
   }).catch(() => {});

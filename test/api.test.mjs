@@ -494,9 +494,11 @@ test("workflow: upload → skip trace → approve → call → mail → text, wi
   assert.equal(db[P][PID]["Dial Status"], "BLOCKED - DNC not clear");
 
   // 4. Manager approves; the lead reaches the caller's queue (but not at 9pm Eastern).
+  db[P][PID].Status = "New lead"; // fresh leads start here; approving moves them on
   r = await call("skiptrace/approve", { method: "POST" });
-  assert.equal((await r.json()).approved, 1);
+  assert.deepEqual(await r.json(), { approved: 1, moved: 1 });
   assert.equal(db[O][OID]["DNC Status"], "Clear");
+  assert.equal(db[P][PID].Status, "Ready to contact");
   refresh(20);
   assert.equal(db[P][PID]["Dial Status"], "Wait - outside 8am-8pm ET");
   refresh(12);
