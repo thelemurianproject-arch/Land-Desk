@@ -84,5 +84,7 @@ export function fill(text, ctx) {
     .replaceAll("[callback number]", ctx.callback || "[callback number]")
     .replaceAll("[County]", ctx.county || "[County]")
     .replaceAll("[acres]", ctx.acres != null && ctx.acres !== "" ? String(ctx.acres) : "[acres]")
-    .replaceAll("[owner name]", ctx.owner || "[owner name]");
+    .replaceAll("[owner name]", ctx.owner || "[owner name]")
+    .replaceAll("[first name]", ctx.me || "[first name]")
+    .replaceAll("[family name]", ctx.family || "[family name]");
 }

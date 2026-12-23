@@ -136,80 +136,96 @@ function accountView() {
 // ---------- CALLER: Dial Queue
 let queueCache = [];
 async function queueView() {
-  mount(shell("Dial Queue", loading()));
+  mount(shell("", loading()));
   let data;
-  try { data = await api("queue"); } catch (e) { return mount(shell("Dial Queue", errorBox(e))); }
+  try { data = await api("queue"); } catch (e) { return mount(shell("Calls", errorBox(e))); }
   queueCache = data.records;
   if (!queueCache.length) {
     const hr = etHour();
-    const why = hr < 8 || hr >= 20
-      ? `Calling hours are 8:00am to 8:00pm Eastern (the owner's time). It's ${clockText()}. The queue opens at 8:00am Eastern.`
-      : "No leads are ready right now. New leads appear when the manager releases them or when a callback comes due.";
-    return mount(shell("Dial Queue", h("div", { class: "card empty" }, h("h2", {}, "Nothing to call"), h("p", {}, why),
-      h("button", { class: "btn", onclick: queueView }, "Refresh"))));
+    const closed = hr < 8 || hr >= 20;
+    return mount(shell("", h("div", { class: "card done" },
+      h("div", { class: "big" }, closed ? "☾" : "✓"),
+      h("h2", {}, closed ? "Calling hours are over" : "No one to call right now"),
+      h("p", { class: "muted" }, closed ? `You can call from 8am to 8pm Eastern. It's ${clockText()}.` : "New leads show up here when your manager sends them, or when a callback is due."),
+      h("button", { class: "btn wide", onclick: queueView }, "Check again"))));
   }
-  renderLead(0);
+  renderLead(0, "before");
 }
-function renderLead(i) {
+// One lead, two steps: before the call (who, what to say, call) and after (what happened).
+function renderLead(i, step = "before") {
   const r = queueCache[i]; if (!r) return queueView();
   const f = r.fields;
   const k = trackKey(f["Script Track"]); const T = TRACKS[k];
-  const ctx = { company: S.company, callback: S.callback, county: f["County"], acres: f["Acres"], owner: first(f["Owner Name (lookup)"]) };
+  const owner = niceName(first(f["Owner Name (lookup)"])) || "the owner";
+  // Fill in the caller's own first name, and the family name for heirs.
+  const me = S.user?.name && !/^(managers|callers|manager \(setup code\))$/i.test(S.user.name) ? S.user.name.split(" ")[0] : "";
+  const fam = (first(f["Owner Name (lookup)"]) || "").split(/[ ,]/)[0];
+  const ctx = { company: S.company, callback: S.callback, county: f["County"], acres: f["Acres"], owner, me, family: fam ? niceName(fam) : "" };
   const phone = first(f["Owner Phone"]);
-  const outcome = { v: "" };
-  const next = h("input", { type: "date", class: "date" });
-  const notes = h("textarea", { rows: 3, placeholder: "What did they say? Heir names, best time to call, anything about the land." });
-  const err = h("div", { class: "form-error" });
+  const progress = h("div", { class: "qprog" }, h("span", {}, `Lead ${i + 1} of ${queueCache.length}`),
+    h("span", { class: "bar" }, h("span", { style: `width:${((i + 1) / queueCache.length) * 100}%` })));
+  const head = h("div", { class: "qhead" },
+    h("h1", {}, owner),
+    h("p", {}, f["Caller Summary"] || ""),
+    h("span", { class: `badge track-${k}` }, `${T.name} script`));
+  const earlier = f["Caller Notes"] ? h("details", { class: "notesfold" }, h("summary", {}, `Earlier calls (${f["Call Attempts"] || 0})`), h("pre", { class: "notes" }, f["Caller Notes"])) : null;
+  const skip = queueCache.length > 1 ? h("button", { class: "link quiet", type: "button", onclick: () => renderLead((i + 1) % queueCache.length, "before") }, "Skip this one for now") : null;
+
+  if (step === "before") {
+    return mount(shell("", progress, head,
+      h("div", { class: "card say" },
+        h("div", { class: "saylabel" }, "Say this"),
+        h("p", { class: "opener" }, fill(T.opener, ctx)),
+        h("details", { class: "help" }, h("summary", {}, "More help"),
+          h("ul", {}, T.notes.map((n) => h("li", {}, fill(n, ctx)))),
+          h("details", {}, h("summary", {}, "If you get voicemail"), h("p", {}, fill(VOICEMAIL, ctx))),
+          h("details", {}, h("summary", {}, "Questions to ask if they're open"), h("ol", {}, DISCOVERY.map((d) => h("li", {}, d)))),
+          h("details", {}, h("summary", {}, "If they ask…"), h("dl", {}, OBJECTIONS.map(([qq, a]) => [h("dt", {}, qq), h("dd", {}, fill(a, ctx))]))))),
+      earlier,
+      h("div", { class: "callbar" },
+        phone ? h("a", { class: "btn call", href: `tel:${String(phone).replace(/[^\d+]/g, "")}`, onclick: () => setTimeout(() => renderLead(i, "after"), 600) }, `📞  Call ${phone}`)
+              : h("p", { class: "form-error" }, "No phone on file. Skip this one."),
+        h("div", { class: "callsub" }, h("button", { class: "link", type: "button", onclick: () => renderLead(i, "after") }, "Already called? Log it"), skip))));
+  }
+
+  // After the call: one tap for what happened, then save.
   const outs = [
-    ["No answer / voicemail", "No answer"], ["Call back later", "Call back"], ["Interested - send to manager", "Interested ★"],
-    ["Not interested", "Not interested"], ["Wrong number", "Wrong number"], ["Asked not to be called", "Do not call"],
+    ["No answer / voicemail", "No answer", "Or you left a voicemail", ""],
+    ["Call back later", "Call back", "They gave you a day", ""],
+    ["Interested - send to manager", "Interested", "Goes to your manager now", "go"],
+    ["Not interested", "Not interested", "Doesn't want to sell", ""],
+    ["Wrong number", "Wrong number", "Not the owner", ""],
+    ["Asked not to be called", "Do not call", "They said stop", "stop"],
   ];
-  const btns = outs.map(([val, label]) => h("button", {
-    type: "button", class: `out ${val.startsWith("Asked") ? "stop" : val.startsWith("Interested") ? "go" : ""}`,
-    onclick: (e) => { outcome.v = val; btns.forEach((b) => b.classList.remove("on")); e.currentTarget.classList.add("on"); },
-  }, label));
-  const submit = async (e) => {
-    e.preventDefault(); err.textContent = "";
-    if (!outcome.v) return (err.textContent = "Pick what happened on the call.");
-    if (outcome.v === "Call back later" && !next.value) return (err.textContent = "Set the callback date the owner gave you.");
-    e.submitter && (e.submitter.disabled = true);
+  let picked = "";
+  const date = h("input", { type: "date" });
+  const dateBox = h("label", { class: "hidden" }, h("span", {}, "What day did they say?"), date);
+  const notes = h("textarea", { rows: 3, placeholder: "What did they say? Names, best time to call, anything about the land." });
+  const err = h("p", { class: "form-error" });
+  const save = h("button", { class: "btn primary wide", type: "button", disabled: true }, "Pick what happened");
+  const btns = outs.map(([val, label, sub, tone]) => h("button", { type: "button", class: `outbig ${tone}`, onclick: (e) => {
+    picked = val; btns.forEach((b) => b.classList.remove("on")); e.currentTarget.classList.add("on");
+    dateBox.classList.toggle("hidden", val !== "Call back later");
+    save.disabled = false; save.textContent = val === "Asked not to be called" ? "Remove them and go to next" : "Save and go to next";
+    err.textContent = "";
+  } }, h("b", {}, label), h("span", {}, sub)));
+  save.onclick = async () => {
+    err.textContent = "";
+    if (picked === "Call back later" && !date.value) return (err.textContent = "Pick the day they gave you.");
+    save.disabled = true;
     try {
-      await api(`call/${r.id}`, { method: "POST", body: { outcome: outcome.v, nextDate: next.value || undefined, notes: notes.value } });
-      toast(outcome.v === "Asked not to be called" ? "Removed from calling for good." : "Call logged.");
+      await api(`call/${r.id}`, { method: "POST", body: { outcome: picked, nextDate: date.value || undefined, notes: notes.value } });
+      toast(picked === "Asked not to be called" ? "Removed. They won't be called again." : picked.startsWith("Interested") ? "Sent to your manager. Nice work." : "Saved.");
       queueCache.splice(i, 1);
-      queueCache.length ? renderLead(Math.min(i, queueCache.length - 1)) : queueView();
-    } catch (x) { err.textContent = x.message; e.submitter && (e.submitter.disabled = false); }
+      queueCache.length ? renderLead(Math.min(i, queueCache.length - 1), "before") : queueView();
+    } catch (x) { err.textContent = x.message; save.disabled = false; }
   };
-  mount(shell("Dial Queue",
-    h("p", { class: "muted" }, `${queueCache.length} lead${queueCache.length === 1 ? "" : "s"} ready · lead ${i + 1} of ${queueCache.length}`),
-    h("div", { class: "card lead" },
-      h("div", { class: "badge track-" + k }, `Script ${k}: ${T.name}`),
-      h("h2", {}, first(f["Owner Name (lookup)"]) || "Owner"),
-      h("p", { class: "summary" }, f["Caller Summary"] || ""),
-      phone ? h("a", { class: "btn call", href: `tel:${String(phone).replace(/[^\d+]/g, "")}` }, `📞 Call ${phone}`) : h("p", { class: "form-error" }, "No phone on file"),
-      h("div", { class: "meta" },
-        h("span", {}, `Attempts: ${f["Call Attempts"] || 0}`),
-        f["Last Call Outcome"] ? h("span", {}, `Last: ${f["Last Call Outcome"]} (${f["Last Call Date"] || ""})`) : null),
-      f["Caller Notes"] ? h("details", { open: true }, h("summary", {}, "Notes from earlier calls"), h("pre", { class: "notes" }, f["Caller Notes"])) : null),
-    h("div", { class: "card script" },
-      h("h3", {}, "Say this"),
-      h("p", { class: "opener" }, fill(T.opener, ctx)),
-      h("ul", {}, T.notes.map((n) => h("li", {}, fill(n, ctx)))),
-      h("details", {}, h("summary", {}, "Voicemail"), h("p", {}, fill(VOICEMAIL, ctx))),
-      h("details", {}, h("summary", {}, "Discovery questions"), h("ol", {}, DISCOVERY.map((d) => h("li", {}, d)))),
-      h("details", {}, h("summary", {}, "If they ask…"), h("dl", {}, OBJECTIONS.map(([qq, a]) => [h("dt", {}, qq), h("dd", {}, fill(a, ctx))])))),
-    h("form", { class: "card log", onsubmit: submit },
-      h("h3", {}, "Log this call"),
-      h("div", { class: "outs" }, btns),
-      h("label", {}, "Next call date ", h("span", { class: "muted small" }, "(blank = 2 business days for no answer)"), next),
-      notes,
-      h("div", { class: "row" },
-        h("button", { class: "btn primary", type: "submit" }, "Save & next lead"),
-        queueCache.length > 1 ? h("button", { class: "btn", type: "button", onclick: () => renderLead((i + 1) % queueCache.length) }, "Skip for now") : null),
-      err),
-    h("div", { class: "card" }, h("h3", {}, "Queue"),
-      h("ol", { class: "qlist" }, queueCache.map((q, j) => h("li", { class: j === i ? "here" : "" },
-        h("button", { class: "link", onclick: () => renderLead(j) }, `${first(q.fields["Owner Name (lookup)"]) || "Owner"} · ${q.fields["Caller Summary"] || ""}`)))))));
+  mount(shell("", progress,
+    h("div", { class: "qhead small" }, h("h1", {}, owner), phone ? h("p", {}, h("a", { href: `tel:${String(phone).replace(/[^\d+]/g, "")}` }, `Call again: ${phone}`)) : null),
+    h("h2", { class: "section" }, "How did it go?"),
+    h("div", { class: "outgrid" }, btns),
+    dateBox, notes, save, err,
+    h("p", { class: "mid" }, h("button", { class: "link quiet", type: "button", onclick: () => renderLead(i, "before") }, "‹ Back to the script"))));
 }
 
 function scriptsView() {

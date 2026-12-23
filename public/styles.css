@@ -266,3 +266,32 @@ h2.section { font-family: inherit; font-size: 0.8rem; text-transform: uppercase;
 .fold > form, .fold > .card { padding: 0 1rem 1rem; margin: 0; border: 0; box-shadow: none; }
 .fold .formgrid { margin-bottom: 0.75rem; }
 .link.quiet { color: var(--muted); font-size: 0.9rem; }
+
+/* ---------- Calls ---------- */
+.qprog { display: flex; align-items: center; gap: 0.75rem; color: var(--muted); font-size: 0.85rem; margin: 0.25rem 0 0.75rem; }
+.qprog .bar { flex: 1; height: 6px; background: var(--sand-2); border-radius: 99px; overflow: hidden; }
+.qprog .bar span { display: block; height: 100%; background: var(--moss); border-radius: 99px; }
+.qhead h1 { font-size: 1.8rem; margin: 0; }
+.qhead p { margin: 0.25rem 0 0.5rem; font-size: 1.05rem; }
+.qhead.small h1 { font-size: 1.4rem; }
+.card.say { margin-top: 0.9rem; border-left: 5px solid var(--moss); }
+.saylabel { font-size: 0.78rem; text-transform: uppercase; letter-spacing: 0.08em; color: var(--muted); font-weight: 700; }
+.say .opener { font-size: 1.12rem; line-height: 1.55; margin: 0.4rem 0 0.6rem; }
+.help > summary { font-weight: 700; color: var(--forest); cursor: pointer; }
+.help details { margin-top: 0.5rem; }
+.help details > summary { cursor: pointer; font-weight: 600; }
+.callbar { position: sticky; bottom: 72px; background: linear-gradient(transparent, var(--paper) 25%); padding-top: 1rem; }
+@media (min-width: 760px) { .callbar { bottom: 0; } }
+.btn.call { display: block; text-align: center; font-size: 1.2rem; padding: 1rem; border-radius: 16px; background: var(--green); color: #fff; text-decoration: none; font-weight: 700; box-shadow: 0 6px 18px rgba(63, 125, 78, 0.3); }
+.callsub { display: flex; justify-content: space-between; padding: 0.6rem 0.2rem; }
+.outgrid { display: grid; grid-template-columns: 1fr 1fr; gap: 0.6rem; margin-bottom: 0.9rem; }
+.outbig { font: inherit; text-align: left; background: #fff; border: 2px solid var(--line); border-radius: 14px; padding: 0.85rem; display: grid; gap: 2px; cursor: pointer; color: var(--ink); min-height: 4.6rem; }
+.outbig b { font-size: 1.05rem; }
+.outbig span { color: var(--muted); font-size: 0.82rem; }
+.outbig.on { border-color: var(--forest); background: var(--sand-2); }
+.outbig.go b { color: var(--green); }
+.outbig.go.on { border-color: var(--green); background: #e6f3e8; }
+.outbig.stop b { color: var(--red); }
+.outbig.stop.on { border-color: var(--red); background: #f9e6e1; }
+.outbig + .outbig { margin: 0; }
+textarea { margin-bottom: 0.75rem; }
