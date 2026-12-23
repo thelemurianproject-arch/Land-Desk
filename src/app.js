@@ -475,33 +475,88 @@ function readForm(form, fields) {
   return out;
 }
 
+// ---------- One lead: summary, one next step, details folded away
+const LEAD_SECTIONS = [
+  ["Stage and plan", (f) => [f.Status, f["Exit Path"]].filter(Boolean).join(" · "), [["Status", "select"], ["Exit Path", "select"]]],
+  ["Land and location", (f) => [f["APN / Parcel ID"] && `Parcel ${f["APN / Parcel ID"]}`, f["Location / Address"]].filter(Boolean).join(" · "),
+    [["Parcel Label", "text"], ["State", "text"], ["County", "text"], ["APN / Parcel ID", "text"], ["Location / Address", "text"], ["Acres", "number"], ["Source URL", "url"], ["Date Found", "date"], ["Notes", "textarea"]]],
+  ["Why it's a lead", (f) => arr(f["Lead Signals"]).join(", "), [["Lead Signals", "multi"]]],
+  ["Price", (f) => f["Target Offer"] ? `Offer ${fmtMoney(f["Target Offer"])}` : f["Est. Market Value"] ? `Worth about ${fmtMoney(f["Est. Market Value"])}` : "", [["Est. Market Value", "number"], ["Target Offer", "number"]]],
+  ["Land trust fit", (f) => f["CLT Score (0-100)"] != null ? `Score ${f["CLT Score (0-100)"]} of 100` : "",
+    [["Forest Type", "select"], ["Canopy Cover %", "percent"], ["Water Present", "check"], ["Adjacent to Protected Land", "check"], ["Gathering Site Potential", "rating"], ["CLT Forest Quality (1-5)", "rating"], ["Legal Road Access", "check"]]],
+  ["For buyers", (f) => [f.Zoning, f.Terrain].filter(Boolean).join(" · "),
+    [["Zoning", "text"], ["Utilities Nearby", "check"], ["Road Frontage (ft)", "number"], ["Flood Zone", "check"], ["Subdividable", "check"], ["Buildable / Perc OK", "check"], ["Terrain", "select"]]],
+  ["Contract", (f) => f["Contract Price"] ? `${fmtMoney(f["Contract Price"])}${f["Contract Expiration"] ? " · ends " + f["Contract Expiration"] : ""}` : "",
+    [["Contract Price", "number"], ["Assignment Fee Target", "number"], ["Contract Assignable", "check"], ["Contract Expiration", "date"]]],
+  ["Calling details", (f) => f["Call Attempts"] ? `${f["Call Attempts"]} calls` : "", [["Assigned Caller", "text"], ["Call Attempts", "number"], ["Last Call Date", "date"], ["Last Call Outcome", "select"], ["Next Call Date", "date"], ["Caller Notes", "textarea"]]],
+];
+function foldSection(id, title, summary, fields, values, open) {
+  const err = h("p", { class: "form-error" });
+  const form = h("form", { onsubmit: async (e) => {
+    e.preventDefault(); err.textContent = "";
+    try { await api(`parcels/${id}`, { method: "PATCH", body: readForm(form, fields) }); parcelsCache = null; toast("Saved."); leadView(id); }
+    catch (x) { err.textContent = x.message; }
+  } },
+    h("div", { class: "formgrid" }, fields.map(([name, type]) => h("label", { class: type === "multi" || type === "textarea" ? "wide" : "" }, h("span", {}, name), input(name, type, values[name])))),
+    h("button", { class: "btn primary", type: "submit" }, "Save"), err);
+  return h("details", { class: "fold", open: open ? true : null }, h("summary", {}, h("b", {}, title), h("span", {}, summary || "Add")), form);
+}
 async function leadView(id) {
-  mount(shell("Lead", loading()));
+  mount(shell("", loading()));
   let data; try { data = await api(`parcels/${id}`); } catch (e) { return mount(shell("Lead", errorBox(e))); }
-  const f = data.record.fields; const owner = data.owners[0];
-  const all = GROUPS.flatMap(([, fs]) => fs);
-  const err = h("div", { class: "form-error" });
-  const form = h("form", {
-    onsubmit: async (e) => {
-      e.preventDefault(); err.textContent = "";
-      try { await api(`parcels/${id}`, { method: "PATCH", body: readForm(form, all) }); parcelsCache = null; toast("Saved."); leadView(id); }
-      catch (x) { err.textContent = x.message; }
-    },
-  },
-    GROUPS.map(([title, fs]) => h("fieldset", { class: "card" }, h("legend", {}, title),
-      fs.map(([name, type]) => h("label", { class: type === "multi" || type === "textarea" ? "wide" : "" }, h("span", {}, name), input(name, type, f[name]))))),
-    h("div", { class: "sticky" }, h("button", { class: "btn primary", type: "submit" }, "Save changes"), err));
-  const quick = ["Researching", "Ready to contact", "Negotiating", "Under contract", "Assigned to buyer", "Acquired for CLT", "Dead / pass"].map((s) =>
-    h("button", { class: "btn small" + (f.Status === s ? " on" : ""), onclick: async () => { await api(`parcels/${id}`, { method: "PATCH", body: { Status: s } }); parcelsCache = null; toast(`Status: ${s}`); leadView(id); } }, s));
-  mount(shell(f["Parcel Label"] || "Lead",
-    h("div", { class: "card scores" },
-      h("div", {}, h("b", {}, "Dial status: "), h("span", { class: "pill " + pillClass(f["Dial Status"]) }, f["Dial Status"] || "")),
-      h("div", {}, h("b", {}, "Priority: "), f["Call Priority"] ?? "-", " · ", h("b", {}, "CLT score: "), f["CLT Score (0-100)"] ?? "-", " · ",
-        h("b", {}, "Discount: "), f["Discount % vs Market"] != null ? f["Discount % vs Market"] + "%" : "-", " · ", h("b", {}, "Offer $/acre: "), fmtMoney(f["Offer Price per Acre"])),
-      h("div", {}, h("b", {}, "Script: "), f["Script Track"] || "-"),
-      h("div", { class: "row wrap" }, quick)),
-    owner ? ownerCard(owner, () => leadView(id), id) : h("div", { class: "card warn" }, "No owner linked. Add one from the Owners page or when creating a lead."),
-    form));
+  const f = data.record.fields; const owner = data.owners[0]; const o = owner?.fields || {};
+  const [badge, tone] = leadBadge({ ...f, "Owner Phone": o.Phone ? [o.Phone] : f["Owner Phone"] });
+  const setStatus = async (Status, msg) => { await api(`parcels/${id}`, { method: "PATCH", body: { Status } }); parcelsCache = null; toast(msg || `Moved to ${Status}.`); leadView(id); };
+  const stepOut = h("div");
+  // The one thing to do next, in plain words.
+  const step = (() => {
+    const btn = (label, run, sub) => [h("button", { class: "btn primary wide", type: "button", onclick: async (e) => { e.currentTarget.disabled = true; try { await run(); } catch (x) { toast(x.message, "bad"); e.currentTarget.disabled = false; } } }, label), sub ? h("p", { class: "muted small mid" }, sub) : null];
+    if (CLOSED.includes(f.Status)) return [h("p", { class: "muted mid" }, `Closed: ${f.Status}.`)];
+    if (!owner) return [h("p", { class: "muted mid" }, "No owner on this lead yet. Add one from Owners.")];
+    if (o["Opted Out"]) return [h("p", { class: "muted mid" }, "This owner asked not to be called. Mail can still go out unless No Mail is ticked.")];
+    if (f.Status === "Under contract") return [h("div", { class: "row2" },
+      h("button", { class: "btn primary", type: "button", onclick: () => setStatus("Acquired for CLT", "Kept for the land trust.") }, "Keep for land trust"),
+      h("button", { class: "btn", type: "button", onclick: () => setStatus("Assigned to buyer", "Assigned to a buyer.") }, "Assigned to buyer"))];
+    if (f.Status === "Negotiating") return btn("Mark under contract", () => setStatus("Under contract"), "When the purchase agreement is signed");
+    if (f["Last Call Outcome"] === "Interested - send to manager") return btn("Start negotiating", () => setStatus("Negotiating"), "Call them within one business day");
+    if (!o.Phone) return btn("Find their phone number", async () => { const n = await runSkipTrace([id], stepOut); if (n) leadView(id); }, "Skip trace, then a Do Not Call check");
+    if (o["Skip Trace Status"] === "Clean - needs approval" && o["DNC Status"] !== "Clear") return btn("Approve this number", async () => {
+      await api(`owners/${owner.id}`, { method: "PATCH", body: { "DNC Status": "Clear" } });
+      if (["New lead", "Researching", ""].includes(f.Status || "")) await api(`parcels/${id}`, { method: "PATCH", body: { Status: "Ready to contact" } });
+      parcelsCache = null; toast("Approved. Callers can reach them now."); leadView(id);
+    }, "It passed every Do Not Call check. Check the land is empty first.");
+    if (!o["DNC Status"] || o["DNC Status"] === "Not checked") return btn("Check Do Not Call", async () => { const n = await runSkipTrace([id], stepOut); if (n) leadView(id); }, "Needed before anyone calls");
+    if (o["DNC Status"] !== "Clear") return [h("p", { class: "muted mid" }, `Blocked: ${o["DNC Status"]}. Callers can't reach this number. Mail can still go out.`)];
+    if (["New lead", "Researching", ""].includes(f.Status || "")) return btn("Send to callers", () => setStatus("Ready to contact", "Sent to callers."), "Moves it to Ready to contact");
+    return [h("p", { class: "muted mid" }, f["Dial Status"] === "READY" ? "In the callers' queue now." : `In the callers' queue: ${badge.toLowerCase()}.`)];
+  })();
+  let passArmed = false;
+  const pass = !CLOSED.includes(f.Status) ? h("button", { class: "link quiet", type: "button", onclick: (e) => {
+    if (!passArmed) { passArmed = true; e.currentTarget.textContent = "Tap again to pass on this lead"; return; }
+    setStatus("Dead / pass", "Passed on this lead.");
+  } }, "Not a fit? Pass on this lead") : null;
+  const place = [f.County ? `${f.County} County` : "", f.State].filter(Boolean).join(", ");
+  const phone = o.Phone ? h("a", { class: "phone", href: `tel:${String(o.Phone).replace(/[^\d+]/g, "")}` }, o.Phone) : h("span", { class: "muted" }, "No phone yet");
+  const dncWords = { Clear: "Cleared to call", "On DNC list": "On a Do Not Call list", "Litigator flag": "Litigator: never call", "Not checked": "Not checked yet" }[o["DNC Status"] || "Not checked"] || o["DNC Status"];
+  const lastCall = f["Last Call Outcome"] ? `${String(f["Last Call Outcome"]).replace(" - send to manager", "").replace(" / voicemail", " or voicemail")}${f["Last Call Date"] ? " · " + new Date(f["Last Call Date"] + "T12:00").toLocaleDateString("en-US", { month: "short", day: "numeric" }) : ""}` : "";
+  mount(shell("",
+    h("a", { class: "back", href: "#/leads" }, "‹ Leads"),
+    h("div", { class: "leadhead" },
+      h("h1", {}, f.Acres ? `${fmtNum(f.Acres, f.Acres < 10 ? 2 : 0)} acres` : (f["Parcel Label"] || "Lead")),
+      h("p", {}, place || "Location unknown", " ", h("span", { class: `badge ${tone}` }, badge))),
+    h("div", { class: "card ownerbox" },
+      h("div", { class: "obname" }, niceName(o["Owner Name"]) || "Owner unknown"),
+      h("div", { class: "obline" }, phone, o.Phone ? h("span", { class: "muted small" }, " · ", dncWords) : null),
+      o["Mailing Address"] ? h("div", { class: "muted small" }, o["Mailing Address"]) : null,
+      lastCall ? h("div", { class: "small" }, h("b", {}, "Last call: "), lastCall) : null,
+      f["Caller Notes"] ? h("details", { class: "notesfold" }, h("summary", {}, "Caller notes"), h("pre", { class: "notes" }, f["Caller Notes"])) : null,
+      h("div", { class: "nextstep" }, step, stepOut)),
+    f.Notes ? h("div", { class: "card notecard" }, h("b", {}, "Notes"), h("p", {}, f.Notes)) : null,
+    h("h2", { class: "section" }, "Details"),
+    h("div", { class: "folds" },
+      LEAD_SECTIONS.map(([title, sum, fields]) => foldSection(id, title, sum(f), fields, f)),
+      owner ? h("details", { class: "fold" }, h("summary", {}, h("b", {}, "Owner details"), h("span", {}, [o["Owner Type"], o["Contact Status"]].filter(Boolean).join(" · ") || "Edit")), ownerCard(owner, () => leadView(id), id)) : null),
+    h("p", { class: "center-link" }, pass)));
 }
 
 function ownerCard(o, after, parcelId) {

@@ -240,3 +240,29 @@ h2.section { font-family: inherit; font-size: 0.8rem; text-transform: uppercase;
 .badge.blue { background: #dce8f3; color: #2d5b80; }
 .badge.grey { background: #eceae4; color: var(--muted); }
 .stats > a { background: #fff; border: 1px solid var(--line); border-radius: var(--radius); padding: 0.9rem 0.5rem; text-align: center; box-shadow: var(--shadow); text-decoration: none; color: inherit; }
+
+/* ---------- One lead ---------- */
+.back { display: inline-block; text-decoration: none; font-weight: 600; margin: 0.1rem 0 0.4rem; }
+.leadhead h1 { font-size: 2rem; margin: 0; }
+.leadhead p { margin: 0.2rem 0 1rem; color: var(--ink); display: flex; align-items: center; gap: 0.5rem; flex-wrap: wrap; }
+.ownerbox { display: grid; gap: 0.35rem; }
+.obname { font-size: 1.2rem; font-weight: 700; }
+.obline { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0.2rem; }
+.phone { font-size: 1.15rem; font-weight: 700; color: var(--forest); text-decoration: none; }
+.nextstep { margin-top: 0.6rem; }
+.nextstep .btn.wide { font-size: 1.05rem; padding: 0.85rem; }
+.mid { text-align: center; }
+.row2 { display: grid; grid-template-columns: 1fr 1fr; gap: 0.5rem; }
+.notesfold summary, .fold > summary { cursor: pointer; }
+.notecard p { margin: 0.3rem 0 0; white-space: pre-wrap; }
+.folds { background: #fff; border: 1px solid var(--line); border-radius: var(--radius); box-shadow: var(--shadow); overflow: hidden; }
+.fold { border-top: 1px solid var(--sand-2); }
+.fold:first-child { border-top: 0; }
+.fold > summary { list-style: none; display: flex; justify-content: space-between; align-items: center; gap: 1rem; padding: 0.9rem 1rem; }
+.fold > summary::-webkit-details-marker { display: none; }
+.fold > summary span { margin-left: auto; color: var(--muted); font-size: 0.88rem; text-align: right; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 60%; }
+.fold > summary::after { content: "›"; color: var(--line); font-size: 1.5rem; line-height: 1; transition: transform 0.15s; }
+.fold[open] > summary::after { transform: rotate(90deg); }
+.fold > form, .fold > .card { padding: 0 1rem 1rem; margin: 0; border: 0; box-shadow: none; }
+.fold .formgrid { margin-bottom: 0.75rem; }
+.link.quiet { color: var(--muted); font-size: 0.9rem; }
