@@ -792,104 +792,119 @@ async function skipTraceView() {
 }
 
 // ---------- Upload a list of leads (manager only)
+// ---------- Upload a list: choose a file, check what we found, add the leads
 function importView() {
-  const file = h("input", { type: "file", accept: ".csv,.txt,text/csv" });
-  const err = h("div", { class: "form-error" });
-  const step2 = h("div");
+  const file = h("input", { type: "file", accept: ".csv,.txt,text/csv", class: "fileinput", id: "csvfile" });
+  const err = h("p", { class: "form-error" });
+  const stage = h("div");
+  const pick = h("label", { class: "dropzone", for: "csvfile" },
+    h("div", { class: "dzicon", "aria-hidden": "true" }, "⇪"),
+    h("b", {}, "Choose a file"),
+    h("span", {}, "A CSV from your county list or skip-trace service"), file);
   file.onchange = async () => {
-    err.textContent = ""; step2.replaceChildren();
+    err.textContent = ""; stage.replaceChildren();
     const f = file.files[0]; if (!f) return;
-    if (/\.(xlsx|xls|numbers)$/i.test(f.name)) { err.textContent = "That's a spreadsheet file. Open it and save it as CSV first (File → Save As / Download → CSV), then pick the CSV."; return; }
+    if (/\.(xlsx|xls|numbers)$/i.test(f.name)) { err.textContent = "That's an Excel or Numbers file. Open it, choose File → Save As (or Download) → CSV, then choose the CSV here."; return; }
     if (f.size > 8 * 1024 * 1024) { err.textContent = "That file is over 8 MB. Split it into smaller files."; return; }
     const { headers, rows } = parseCSV(await f.text());
-    if (!headers.length || !rows.length) { err.textContent = "No rows found. Make sure the first row has column names."; return; }
-    if (rows.length > 5000) { err.textContent = `That file has ${rows.length} rows. Upload at most 5,000 at a time.`; return; }
-    step2.replaceChildren(mappingStep(f.name, headers, rows));
+    if (!headers.length || !rows.length) { err.textContent = "We couldn't find any rows. The first row of the file should be the column names."; return; }
+    if (rows.length > 5000) { err.textContent = `That file has ${rows.length.toLocaleString()} rows. Upload up to 5,000 at a time.`; return; }
+    pick.classList.add("picked"); pick.querySelector("b").textContent = f.name; pick.querySelector("span").textContent = "Tap to choose a different file";
+    stage.replaceChildren(checkStep(f.name, headers, rows));
   };
-  mount(shell("Upload a list of leads",
-    h("div", { class: "card" },
-      h("h3", {}, "1. Pick your file"),
-      h("p", {}, "Use a CSV file from your skip-trace service or county list. The first row must be column names. From Excel or Google Sheets: File → Save As / Download → CSV."),
-      h("p", { class: "note" }, "Every imported owner starts as DNC \"Not checked\", so nobody is called until you check and clear them on the Owners page. Rows already in your leads (same county and parcel ID) are skipped."),
-      file, err),
-    step2));
+  mount(shell("",
+    h("a", { class: "back", href: "#/more" }, "‹ More"),
+    h("div", { class: "pagehead" }, h("h1", {}, "Upload a list")),
+    h("ol", { class: "steps" }, h("li", { class: "on" }, "Choose a file"), h("li", {}, "Check"), h("li", {}, "Add")),
+    pick, err, stage,
+    h("details", { class: "notesfold tips" }, h("summary", {}, "How do I get a CSV?"),
+      h("p", {}, "In Excel or Google Sheets, open your list and choose File → Save As (or Download) → CSV. Keep the first row as the column names. Leads already in your list (same county and parcel ID) are skipped, so uploading the same file twice is safe."))));
 }
-function mappingStep(fileName, headers, rows) {
+function checkStep(fileName, headers, rows) {
   const mapping = autoMap(headers);
-  const opts = TARGETS.map(([k, label]) => [k, label]);
-  const selects = headers.map((hd, i) => {
-    const sel = h("select", { onchange: (e) => { mapping[i] = e.target.value; summary(); } },
-      opts.map(([k, label]) => h("option", { value: k, selected: mapping[i] === k ? true : null }, label)));
-    return sel;
-  });
   const status = h("select", {}, ["New lead", "Researching", "Ready to contact"].map((s) => h("option", { value: s }, s)));
   const phoneSource = h("select", {}, ["Paid skip trace", "Public record", "Owner provided"].map((s) => h("option", { value: s }, s)));
-  const info = h("p", { class: "muted" });
-  const err = h("div", { class: "form-error" });
+  const found = h("div"); const preview = h("div", { class: "leadlist" });
+  const go = h("button", { class: "btn primary wide big", type: "button" });
+  const err = h("p", { class: "form-error" });
   const prog = h("div");
-  const go = h("button", { class: "btn primary", type: "button" }, "Import");
-  function summary() {
-    const has = (k) => mapping.includes(k);
-    const missing = [];
-    if (!has("county") && !has("apn") && !has("address")) missing.push("county, parcel ID or address");
-    if (!has("owner") && !has("first") && !has("last")) missing.push("owner name");
-    if (!has("phone")) missing.push("phone");
-    info.textContent = `${rows.length} ${rows.length === 1 ? "row" : "rows"} in ${fileName}.` + (missing.length ? ` Not matched yet: ${missing.join(", ")}. Rows without a phone still import but can't be called.` : " Looks good.");
-    go.textContent = `Import ${rows.length} ${rows.length === 1 ? "lead" : "leads"}`;
+  const colName = (keys) => { const i = mapping.findIndex((k) => keys.includes(k)); return i >= 0 ? headers[i] : ""; };
+  function draw() {
+    document.querySelectorAll(".steps li")[1]?.classList.add("on");
+    const has = (...k) => k.some((x) => mapping.includes(x));
+    const rowsOf = [
+      ["Owner name", has("owner", "first", "last"), colName(["owner", "first", "last"]), "Needed to know who to contact"],
+      ["Where the land is", has("county", "apn", "address"), colName(["county", "apn", "address"]), "Needed: county, parcel ID or address"],
+      ["Acres", has("acres"), colName(["acres"]), "Optional"],
+      ["Mailing address", has("mail"), colName(["mail"]), "Needed for letters"],
+      ["Phone", has("phone"), colName(["phone"]), "Optional. We'll find numbers for you"],
+    ];
+    found.replaceChildren(h("div", { class: "card foundcard" },
+      h("h2", {}, `${rows.length.toLocaleString()} ${rows.length === 1 ? "lead" : "leads"} in this file`),
+      h("ul", { class: "found" }, rowsOf.map(([label, ok, col, why]) => h("li", { class: ok ? "ok" : "no" },
+        h("span", { class: "fi", "aria-hidden": "true" }, ok ? "✓" : "–"),
+        h("span", {}, h("b", {}, label), h("small", {}, ok ? `from “${col}”` : why))))),
+      h("details", { class: "notesfold" }, h("summary", {}, "Something matched wrong? Fix the columns"), mapTable())));
+    const sample = buildRows(rows.slice(0, 3), mapping);
+    preview.replaceChildren(h("h2", { class: "section" }, "First few leads"), ...sample.map((x) => {
+      const pl = [x.parcel.County ? `${x.parcel.County} County` : "", x.parcel.State].filter(Boolean).join(", ");
+      return h("div", { class: "leadcard" },
+        h("div", { class: "lc1" }, h("b", {}, x.parcel.Acres ? `${x.parcel.Acres} acres` : "Acres unknown")),
+        h("div", { class: "lc2" }, pl || x.parcel["Location / Address"] || x.parcel["APN / Parcel ID"] || "Location unknown"),
+        h("div", { class: "lc3" }, niceName(x.owner["Owner Name"]) || "Owner unknown"));
+    }));
+    const ok = has("county", "apn", "address");
+    go.disabled = !ok;
+    go.textContent = ok ? `Add ${rows.length.toLocaleString()} ${rows.length === 1 ? "lead" : "leads"}` : "Match a column to County, Parcel ID or Address first";
   }
-  summary();
+  function mapTable() {
+    return h("div", { class: "tablewrap" }, h("table", { class: "maptable" },
+      h("thead", {}, h("tr", {}, h("th", {}, "Your column"), h("th", {}, "Example"), h("th", {}, "Use it as"))),
+      h("tbody", {}, headers.map((hd, i) => h("tr", {}, h("td", {}, hd), h("td", { class: "muted small" }, rows.find((r) => r[i])?.[i]?.slice(0, 30) || ""),
+        h("td", {}, h("select", { onchange: (e) => { mapping[i] = e.target.value; draw(); } },
+          TARGETS.map(([k, label]) => h("option", { value: k, selected: mapping[i] === k ? true : null }, label)))))))));
+  }
+  draw();
+  const checkBox = h("div");
   go.onclick = async () => {
-    err.textContent = "";
-    if (!mapping.some((k) => ["county", "apn", "address"].includes(k))) { err.textContent = "Match at least one column to County, Parcel ID or Street address."; return; }
-    go.disabled = true;
+    err.textContent = ""; go.disabled = true;
+    document.querySelectorAll(".steps li")[2]?.classList.add("on");
     const all = buildRows(rows, mapping);
-    let created = 0, owners = 0; const skipped = [], newIds = [];
+    let created = 0; const skipped = [], newIds = [];
     const bar = h("div", { class: "bt" }, h("span", { class: "bf", style: "width:0%" }));
-    const label = h("p", { class: "muted small" }, "Starting…");
+    const label = h("p", { class: "muted small mid" }, "Adding leads…");
     prog.replaceChildren(bar, label);
     for (let i = 0; i < all.length; i += 40) {
       try {
         const r = await api("import", { method: "POST", body: { rows: all.slice(i, i + 40), status: status.value, phoneSource: phoneSource.value, fileName } });
-        created += r.created; owners += r.owners; skipped.push(...r.skipped); newIds.push(...(r.parcelIds || []));
-      } catch (x) {
-        err.textContent = `Stopped at row ${all[i].line}: ${x.message}. ${created} leads were added before this. Fix the problem and upload the rest.`;
-        break;
-      }
+        created += r.created; skipped.push(...r.skipped); newIds.push(...(r.parcelIds || []));
+      } catch (x) { err.textContent = `Stopped at row ${all[i].line}: ${x.message}. ${created} leads were added before this.`; break; }
       const done = Math.min(i + 40, all.length);
       bar.firstChild.style.width = `${(done / all.length) * 100}%`;
-      label.textContent = `${done} of ${all.length} rows processed…`;
+      label.textContent = `${done.toLocaleString()} of ${all.length.toLocaleString()}…`;
     }
     parcelsCache = null;
-    prog.replaceChildren(h("div", { class: "card" },
-      h("h3", {}, `Added ${created} leads and ${owners} owners`),
-      skipped.length ? [h("p", {}, `${skipped.length} rows were skipped:`),
-        h("ul", {}, skipped.slice(0, 50).map((s) => h("li", {}, `Row ${s.line}: ${s.reason}`))),
-        skipped.length > 50 ? h("p", { class: "muted small" }, `…and ${skipped.length - 50} more.`) : null] : null,
+    found.replaceChildren(); preview.replaceChildren(); go.remove();
+    prog.replaceChildren(h("div", { class: "card done" },
+      h("div", { class: "big" }, "✓"),
+      h("h2", {}, `Added ${created.toLocaleString()} ${created === 1 ? "lead" : "leads"}`),
+      skipped.length ? h("details", { class: "notesfold" }, h("summary", {}, `${skipped.length} skipped (already in your list or missing a location)`),
+        h("ul", {}, skipped.slice(0, 50).map((x) => h("li", {}, `Row ${x.line}: ${x.reason}`)))) : null,
       checkBox,
-      h("div", { class: "row wrap" }, h("a", { class: "btn", href: "#/leads" }, "See leads"))));
-    // Check the new owners right away: skip trace if no phone, Do Not Call check if they have one.
+      h("a", { class: "btn wide", href: "#/leads?f=new" }, "See the new leads")));
     if (!newIds.length) return;
     const st = await api("skiptrace/status").catch(() => null);
-    if (!st?.configured) { checkBox.replaceChildren(h("p", { class: "note" }, "Add your Tracerfy key in Netlify so new uploads get checked automatically. Until then, nobody on this list can be called.")); return; }
-    checkBox.replaceChildren(h("h3", {}, "Checking the new owners against the Do Not Call lists…"));
+    if (!st?.configured) { checkBox.replaceChildren(h("p", { class: "note" }, "Next: add your Tracerfy key so new owners get phone numbers and Do Not Call checks automatically. Until then, nobody on this list can be called.")); return; }
+    checkBox.replaceChildren(h("p", { class: "muted" }, "Now finding phone numbers and checking Do Not Call lists…"));
     const out = h("div"); checkBox.append(out);
     await runSkipTrace(newIds, out);
     checkBox.append(approveBanner(() => { parcelsCache = null; }));
   };
-  const checkBox = h("div");
   return h("div", {},
-    h("div", { class: "card" },
-      h("h3", {}, "2. Check the columns"),
-      h("p", { class: "muted small" }, "We matched what we could. Change any that are wrong, or set them to Ignore."),
-      h("div", { class: "tablewrap" }, h("table", { class: "maptable" },
-        h("thead", {}, h("tr", {}, h("th", {}, "Your column"), h("th", {}, "Example"), h("th", {}, "Goes to"))),
-        h("tbody", {}, headers.map((hd, i) => h("tr", {}, h("td", {}, hd), h("td", { class: "muted small" }, rows.find((r) => r[i])?.[i]?.slice(0, 40) || ""), h("td", {}, selects[i]))))))),
-    h("div", { class: "card" },
-      h("h3", {}, "3. Settings for these leads"),
-      h("div", { class: "formgrid" },
-        h("label", {}, h("span", {}, "Stage for new leads"), status),
-        h("label", {}, h("span", {}, "Where the phone numbers came from"), phoneSource)),
-      info, go, err, prog));
+    found, preview,
+    h("details", { class: "notesfold" }, h("summary", {}, "Options"),
+      h("div", { class: "formgrid" }, h("label", {}, h("span", {}, "Stage for these leads"), status), h("label", {}, h("span", {}, "Where the phone numbers came from"), phoneSource))),
+    go, err, prog);
 }
 
 async function hotView() {

@@ -295,3 +295,25 @@ h2.section { font-family: inherit; font-size: 0.8rem; text-transform: uppercase;
 .outbig.stop.on { border-color: var(--red); background: #f9e6e1; }
 .outbig + .outbig { margin: 0; }
 textarea { margin-bottom: 0.75rem; }
+
+/* ---------- Upload ---------- */
+.steps { display: flex; gap: 0.4rem; list-style: none; padding: 0; margin: 0 0 1rem; counter-reset: st; }
+.steps li { flex: 1; text-align: center; font-size: 0.82rem; font-weight: 600; color: var(--muted); padding-top: 0.45rem; border-top: 4px solid var(--sand-2); }
+.steps li.on { color: var(--forest); border-top-color: var(--moss); }
+.fileinput { position: absolute; width: 1px; height: 1px; opacity: 0; }
+.dropzone { display: grid; justify-items: center; gap: 0.3rem; text-align: center; padding: 2rem 1rem; border: 2px dashed var(--line); border-radius: 18px; background: #fff; cursor: pointer; color: var(--ink); margin-bottom: 0.75rem; }
+.dropzone .dzicon { font-size: 2rem; width: 3.5rem; height: 3.5rem; border-radius: 50%; display: grid; place-items: center; background: var(--sand-2); color: var(--forest); }
+.dropzone b { font-size: 1.15rem; color: var(--forest); }
+.dropzone span { color: var(--muted); font-size: 0.9rem; font-weight: 400; }
+.dropzone.picked { padding: 0.9rem 1rem; border-style: solid; grid-template-columns: auto 1fr; justify-items: start; text-align: left; column-gap: 0.8rem; }
+.dropzone.picked .dzicon { grid-row: span 2; width: 2.6rem; height: 2.6rem; font-size: 1.3rem; }
+.foundcard h2 { font-size: 1.25rem; }
+.found { list-style: none; padding: 0; margin: 0.5rem 0; display: grid; gap: 0.5rem; }
+.found li { display: flex; gap: 0.7rem; align-items: flex-start; }
+.found .fi { flex: none; width: 1.6rem; height: 1.6rem; border-radius: 50%; display: grid; place-items: center; font-weight: 800; font-size: 0.85rem; }
+.found li.ok .fi { background: #d7ecd9; color: var(--green); }
+.found li.no .fi { background: var(--sand-2); color: var(--muted); }
+.found li span:last-child { display: grid; }
+.found small { color: var(--muted); font-size: 0.84rem; }
+.btn.big { font-size: 1.1rem; padding: 0.95rem; margin-top: 0.75rem; }
+.tips { margin-top: 1.25rem; }
