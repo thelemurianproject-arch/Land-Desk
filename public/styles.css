@@ -138,7 +138,6 @@ tbody tr:hover { background: var(--sand-2); }
 @media (max-width: 600px) {
   body { font-size: 16px; }
   .main { padding: 0.75rem; }
-  .clock { order: 3; width: 100%; }
 }
 
 .invitebox { margin-top: 0.5rem; display: grid; gap: 0.5rem; }
@@ -162,3 +161,55 @@ label.check { display: flex; gap: .5rem; align-items: flex-start; }
 label.check input { width: auto; margin-top: .25rem; }
 .setcode { display: inline-block; }
 .setcode input { margin: .3rem 0; }
+
+/* ---------- simple navigation: bottom tabs on phones, top tabs on wide screens ---------- */
+.nav { display: none; }
+.top { flex-wrap: nowrap; padding: 0.7rem 1rem; }
+.brand { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.top .clock { white-space: nowrap; font-size: 0.85rem; }
+.top .me { width: 34px; height: 34px; flex: none; border-radius: 50%; background: var(--sand); color: var(--forest); display: grid; place-items: center; font-weight: 700; text-decoration: none; }
+.tabbar { position: fixed; left: 0; right: 0; bottom: 0; z-index: 20; display: flex; background: #fff; border-top: 1px solid var(--line); padding-bottom: env(safe-area-inset-bottom); }
+.tabbar a { flex: 1; display: grid; justify-items: center; gap: 2px; padding: 8px 0 10px; text-decoration: none; color: var(--muted); font-size: 0.78rem; font-weight: 600; }
+.tabbar a .ti { font-size: 1.35rem; line-height: 1; }
+.tabbar a.active { color: var(--forest); }
+.tabbar a.active .ti { transform: scale(1.08); }
+.main { padding-bottom: 6rem; }
+@media (min-width: 760px) {
+  .tabbar { position: sticky; top: 52px; bottom: auto; border-top: 0; border-bottom: 1px solid var(--line); justify-content: center; gap: 0.5rem; padding: 0.35rem; background: var(--sand-2); }
+  .tabbar a { flex: none; display: flex; align-items: center; gap: 0.4rem; padding: 0.45rem 1rem; border-radius: 999px; font-size: 0.95rem; }
+  .tabbar a .ti { font-size: 1rem; }
+  .tabbar a.active { background: var(--forest); color: var(--sand-2); }
+  .main { padding-bottom: 2rem; }
+}
+
+/* ---------- Today ---------- */
+.hello { margin: 0.5rem 0 1.25rem; }
+.hello h1 { font-size: 1.9rem; margin: 0; }
+.hello p { margin: 0.2rem 0 0; }
+h2.section { font-family: inherit; font-size: 0.8rem; text-transform: uppercase; letter-spacing: 0.08em; color: var(--muted); margin: 1.5rem 0 0.6rem; }
+.todos { display: grid; gap: 0.6rem; }
+.todo { display: flex; align-items: center; gap: 0.9rem; width: 100%; text-align: left; font: inherit; color: inherit; text-decoration: none; background: #fff; border: 1px solid var(--line); border-radius: var(--radius); padding: 0.9rem 1rem; box-shadow: var(--shadow); cursor: pointer; }
+.todo:active { transform: scale(0.99); }
+.todo .tdn { flex: none; min-width: 2.6rem; height: 2.6rem; padding: 0 0.5rem; border-radius: 12px; display: grid; place-items: center; font-weight: 800; font-size: 1.15rem; background: var(--sand-2); color: var(--forest); }
+.todo.gold .tdn { background: #f6e7c3; color: #7a5a12; }
+.todo.green .tdn { background: #d7ecd9; color: var(--green); }
+.todo .tdt { flex: 1; min-width: 0; }
+.todo .tdh { font-weight: 700; font-size: 1.02rem; }
+.todo .tds { color: var(--muted); font-size: 0.88rem; margin-top: 2px; }
+.tdgo { color: var(--line); font-size: 1.8rem; line-height: 1; flex: none; }
+.card.done { text-align: center; padding: 1.5rem 1rem; }
+.card.done .big { font-size: 2.2rem; color: var(--green); }
+.stats { display: grid; grid-template-columns: repeat(3, 1fr); gap: 0.6rem; text-decoration: none; color: inherit; }
+.stats > div { background: #fff; border: 1px solid var(--line); border-radius: var(--radius); padding: 0.9rem 0.5rem; text-align: center; box-shadow: var(--shadow); }
+.stats b { display: block; font-size: 1.5rem; color: var(--forest); font-family: Georgia, serif; }
+.stats span { color: var(--muted); font-size: 0.82rem; }
+.center-link { text-align: center; margin-top: 1rem; }
+
+/* ---------- More ---------- */
+.morelist { background: #fff; border: 1px solid var(--line); border-radius: var(--radius); box-shadow: var(--shadow); margin-bottom: 1rem; overflow: hidden; }
+.morerow { display: flex; align-items: center; gap: 0.9rem; padding: 0.85rem 1rem; text-decoration: none; color: inherit; border-top: 1px solid var(--sand-2); }
+.morerow:first-child { border-top: 0; }
+.morerow .mi { width: 2.2rem; height: 2.2rem; flex: none; border-radius: 10px; background: var(--sand-2); display: grid; place-items: center; font-size: 1.1rem; }
+.morerow .mt { flex: 1; display: grid; }
+.morerow .mt span { color: var(--muted); font-size: 0.86rem; }
+.btn.wide { width: 100%; }

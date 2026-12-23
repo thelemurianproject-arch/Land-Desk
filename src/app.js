@@ -64,26 +64,31 @@ function errorBox(err) {
 const loading = () => h("div", { class: "loading" }, "Loading…");
 
 // ---------- layout
+// Four tabs for managers, two for callers. Everything else lives under More.
+const TABS = {
+  manager: [["#/today", "Today", "☀"], ["#/leads", "Leads", "▦"], ["#/queue", "Calls", "☎"], ["#/more", "More", "☰"]],
+  caller: [["#/queue", "Calls", "☎"], ["#/scripts", "Script", "✎"]],
+};
+const MORE_PATHS = ["more", "owners", "buyers", "outreach", "sources", "users", "account", "numbers", "import", "skiptrace", "hot", "new", "scripts"];
 function nav() {
-  const items = S.role === "manager"
-    ? [["#/dashboard", "Dashboard"], ["#/queue", "Dial Queue"], ["#/hot", "Hot Leads"], ["#/leads", "Leads"],
-       ["#/owners", "Owners"], ["#/outreach", "Mail & Texts"], ["#/buyers", "Buyers"], ["#/sources", "Lead Sources"], ["#/scripts", "Scripts"], ["#/users", "Users"]]
-    : [["#/queue", "Dial Queue"], ["#/scripts", "Scripts & rules"]];
-  const here = location.hash.split("?")[0] || "#/";
-  return h("nav", { class: "nav" }, items.map(([href, label]) =>
-    h("a", { href, class: here.startsWith(href) ? "active" : "" }, label)));
+  const here = (location.hash.replace(/^#\//, "").split("/")[0]) || "";
+  const tabs = TABS[S.role === "manager" ? "manager" : "caller"];
+  const active = (href) => { const p = href.slice(2); return here === p || (S.role === "manager" && p === "more" && MORE_PATHS.includes(here)) || (p === "leads" && here === "lead"); };
+  return h("nav", { class: "tabbar" }, tabs.map(([href, label, icon]) =>
+    h("a", { href, class: active(href) ? "active" : "" }, h("span", { class: "ti", "aria-hidden": "true" }, icon), h("span", {}, label))));
 }
+// Callers work from Manila, so they see both clocks; managers see Eastern only.
+function etClock() { return S.role === "manager" ? new Date().toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit", timeZone: "America/New_York" }) + " Eastern" : clockText(); }
 function shell(title, ...content) {
   return h("div", { class: "shell" },
     h("header", { class: "top" },
       h("div", { class: "brand" }, h("span", { class: "leaf" }, "❦"), " ", S.company),
-      h("div", { class: "clock", id: "clock" }, clockText()),
-      h("div", { class: "who" }, h("a", { href: "#/account", class: "acct" }, S.user?.name || ""), " ",
-        h("button", { class: "link", onclick: async () => { await api("logout", { method: "POST" }).catch(() => null); location.hash = "#/"; location.reload(); } }, "Log out"))),
+      h("div", { class: "clock", id: "clock" }, etClock()),
+      h("a", { class: "me", href: "#/account", "aria-label": "My account" }, (S.user?.name || "?").trim().charAt(0).toUpperCase())),
     nav(),
-    h("main", { class: "main" }, h("h1", {}, title), ...content));
+    h("main", { class: "main" }, title ? h("h1", {}, title) : null, ...content));
 }
-setInterval(() => { const c = document.getElementById("clock"); if (c) c.textContent = clockText(); }, 30000);
+setInterval(() => { const c = document.getElementById("clock"); if (c) c.textContent = etClock(); }, 30000);
 
 // ---------- auth screens
 function loginScreen(msg) {
@@ -124,7 +129,8 @@ function accountView() {
   mount(shell("My account", h("div", { class: "card" },
     h("h3", {}, S.user?.name || ""),
     h("p", {}, `Role: ${S.role}`),
-    h("p", { class: "muted small" }, "You log in with your access code. Keep it private: anyone with your code can log in as you. If you lose it or think someone saw it, ask your manager for a new one. The old code stops working right away."))));
+    h("p", { class: "muted small" }, "You log in with your access code. Keep it private: anyone with your code can log in as you. If you lose it or think someone saw it, ask your manager for a new one. The old code stops working right away.")),
+    h("button", { class: "btn wide", type: "button", onclick: async () => { await api("logout", { method: "POST" }).catch(() => null); location.hash = "#/"; location.reload(); } }, "Log out")));
 }
 
 // ---------- CALLER: Dial Queue
@@ -234,8 +240,8 @@ function bars(title, counts) {
 function countBy(recs, fn) { const c = {}; for (const r of recs) for (const k of arr(fn(r))) c[k] = (c[k] || 0) + 1; return c; }
 
 async function dashboardView() {
-  mount(shell("Dashboard", loading()));
-  let recs; try { recs = await loadParcels(true); } catch (e) { return mount(shell("Dashboard", errorBox(e))); }
+  mount(shell("Numbers", loading()));
+  let recs; try { recs = await loadParcels(true); } catch (e) { return mount(shell("Numbers", errorBox(e))); }
   const county = h("select", {}, h("option", { value: "" }, "All counties"), [...new Set(recs.map((r) => r.fields.County).filter(Boolean))].sort().map((c) => h("option", { value: c }, c)));
   const status = h("select", {}, h("option", { value: "" }, "All stages"), [...new Set(recs.map((r) => r.fields.Status).filter(Boolean))].map((c) => h("option", { value: c }, c)));
   const body = h("div");
@@ -260,8 +266,76 @@ async function dashboardView() {
       h("div", { class: "card" }, h("h3", {}, "Top leads by priority"), leadTable(R.slice(0, 15))));
   };
   county.onchange = status.onchange = draw; draw();
-  mount(shell("Dashboard", h("div", { class: "filters" }, county, status, h("button", { class: "btn", onclick: dashboardView }, "Refresh")), body));
+  mount(shell("Numbers", h("div", { class: "filters" }, county, status, h("button", { class: "btn", onclick: dashboardView }, "Refresh")), body));
 }
+
+// ---------- Today: the one screen that says what to do next
+function greeting() { const hr = new Date().getHours(); return hr < 12 ? "Good morning" : hr < 17 ? "Good afternoon" : "Good evening"; }
+function todo({ tone = "", count, title, sub, href, action }) {
+  const inner = [h("div", { class: "tdn" }, count), h("div", { class: "tdt" }, h("div", { class: "tdh" }, title), sub ? h("div", { class: "tds" }, sub) : null), h("div", { class: "tdgo", "aria-hidden": "true" }, "›")];
+  return href ? h("a", { class: `todo ${tone}`, href }, inner) : h("button", { class: `todo ${tone}`, type: "button", onclick: action }, inner);
+}
+async function todayView() {
+  mount(shell("", loading()));
+  const safe = (p) => p.catch(() => null);
+  const [recs, st, cand, log, mail] = await Promise.all([
+    safe(loadParcels(true)), safe(api("skiptrace/status")), safe(api("skiptrace/candidates")), safe(api("scanlog")), safe(api("mail/status"))]);
+  if (!recs) return mount(shell("Today", errorBox(new Error("Couldn't load your leads. Pull down to refresh, or try again in a minute."))));
+  const F = (r) => r.fields;
+  const hot = recs.filter((r) => F(r)["Last Call Outcome"] === "Interested - send to manager" && F(r).Status !== "Negotiating").length;
+  const ready = recs.filter((r) => F(r)["Dial Status"] === "READY").length;
+  const acres = recs.reduce((t, r) => t + (Number(F(r).Acres) || 0), 0);
+  const scan = log?.records?.[0]; const pullsLeft = scan && !scan.fields["Manual Pulls Done"] ? Number(scan.fields["Sources Needing Manual Pull"]) || 0 : 0;
+  const findPhones = cand?.parcelIds?.length || 0;
+  const items = [];
+  if (hot) items.push(todo({ tone: "gold", count: hot, title: hot === 1 ? "Interested owner to call back" : "Interested owners to call back", sub: "Call within one business day", href: "#/hot" }));
+  if (st?.waiting) {
+    let armed = false;
+    const card = todo({ tone: "green", count: st.waiting, title: st.waiting === 1 ? "Clean number waiting for your OK" : "Clean numbers waiting for your OK", sub: "Passed every Do Not Call check. Tap to approve.", action: async () => {
+      const head = card.querySelector(".tds");
+      if (!armed) { armed = true; head.textContent = "Tap again to approve. Their leads go to callers right away."; return; }
+      card.disabled = true;
+      try { const r = await api("skiptrace/approve", { method: "POST" }); toast(`${r.approved} approved. ${r.moved} leads sent to callers.`); todayView(); }
+      catch (x) { toast(x.message, "bad"); card.disabled = false; }
+    } });
+    items.push(card);
+  }
+  if (findPhones) items.push(todo({ count: findPhones, title: findPhones === 1 ? "Owner needs a phone number" : "Owners need a phone number", sub: st?.configured ? "Run the skip trace" : "Add your Tracerfy key first", href: "#/skiptrace" }));
+  if (pullsLeft) items.push(todo({ count: pullsLeft, title: pullsLeft === 1 ? "County record to pull by hand" : "County records to pull by hand", sub: "From this week's scan", href: "#/sources" }));
+  if (mail?.configured && mail.due) items.push(todo({ count: mail.due, title: mail.due === 1 ? "Letter ready to send" : "Letters ready to send", sub: "Mail & texts", href: "#/outreach" }));
+  mount(shell("",
+    h("div", { class: "hello" }, h("h1", {}, `${greeting()}${S.user?.name ? ", " + S.user.name.split(" ")[0] : ""}`),
+      h("p", { class: "muted" }, new Date().toLocaleDateString("en-US", { weekday: "long", month: "long", day: "numeric" }))),
+    h("h2", { class: "section" }, "Do next"),
+    items.length ? h("div", { class: "todos" }, items) : h("div", { class: "card done" }, h("div", { class: "big" }, "✓"), h("p", {}, "You're all caught up."), h("a", { class: "btn", href: "#/import" }, "Upload a new list")),
+    h("h2", { class: "section" }, "Your pipeline"),
+    h("a", { class: "stats", href: "#/leads" },
+      h("div", {}, h("b", {}, fmtNum(recs.length)), h("span", {}, "leads")),
+      h("div", {}, h("b", {}, fmtNum(ready)), h("span", {}, "ready to call")),
+      h("div", {}, h("b", {}, fmtNum(acres)), h("span", {}, "acres"))),
+    h("p", { class: "center-link" }, h("a", { href: "#/numbers" }, "See all numbers"))));
+}
+
+// ---------- More: everything that isn't daily, in plain words
+function moreView() {
+  const row = (href, icon, title, sub) => h("a", { class: "morerow", href }, h("span", { class: "mi", "aria-hidden": "true" }, icon), h("span", { class: "mt" }, h("b", {}, title), h("span", {}, sub)), h("span", { class: "tdgo", "aria-hidden": "true" }, "›"));
+  mount(shell("More",
+    h("div", { class: "morelist" },
+      row("#/import", "⇪", "Upload a list", "Add leads from a spreadsheet"),
+      row("#/skiptrace", "🔎", "Find phone numbers", "Skip trace and Do Not Call checks"),
+      row("#/hot", "★", "Interested owners", "Leads your callers sent you")),
+    h("div", { class: "morelist" },
+      row("#/owners", "👤", "Owners", "Phone numbers, Do Not Call, opt-outs"),
+      row("#/buyers", "🤝", "Buyers", "Who buys what, and matches"),
+      row("#/outreach", "✉", "Mail & texts", "Letters, postcards and texts"),
+      row("#/sources", "🗺", "County scans", "Weekly search and hand pulls"),
+      row("#/numbers", "📊", "Numbers", "Charts and the full lead table")),
+    h("div", { class: "morelist" },
+      row("#/users", "🔑", "Team logins", "Codes for you and your callers"),
+      row("#/scripts", "✎", "Call scripts", "What callers say"),
+      row("#/account", "⚙", "My account", S.user?.name || ""))));
+}
+
 
 function leadTable(R) {
   return h("div", { class: "tablewrap" }, h("table", {},
@@ -837,7 +911,9 @@ async function route() {
     case "queue": return queueView();
     case "scripts": return scriptsView();
     case "account": return accountView();
-    case "dashboard": return manager ? dashboardView() : queueView();
+    case "today": case "dashboard": return manager ? todayView() : queueView();
+    case "numbers": return manager ? dashboardView() : queueView();
+    case "more": return manager ? moreView() : queueView();
     case "leads": return manager ? leadsView() : queueView();
     case "lead": return manager && id ? leadView(id) : queueView();
     case "new": return manager ? newLeadView() : queueView();
@@ -849,7 +925,7 @@ async function route() {
     case "buyers": return manager ? buyersView() : queueView();
     case "sources": return manager ? sourcesView() : queueView();
     case "users": return manager ? usersView() : queueView();
-    default: location.hash = manager ? "#/dashboard" : "#/queue";
+    default: location.hash = manager ? "#/today" : "#/queue";
   }
 }
 window.addEventListener("hashchange", () => route());
