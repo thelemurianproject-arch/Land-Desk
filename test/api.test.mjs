@@ -633,3 +633,28 @@ test("Tracerfy out of credits gives a clear message and changes nothing", async 
     assert.equal(db.tblG2XwXNuby6fU8W.recO1AAAAAAAAAAAA["Skip Trace Status"], undefined);
   } finally { globalThis.fetch = realFetch; }
 });
+
+test("upload with phones: only a Do Not Call check runs, flagged numbers are blocked, clean ones wait for approval", async () => {
+  const P = "tbl95ljz29pzmCOYU", O = "tblG2XwXNuby6fU8W";
+  db = { [P]: {}, [O]: {}, tblWhQs6qC0bMcsUI: {} };
+  setUser({ id: "u2", email: "boss@example.com", roles: ["manager"] });
+  const { headers, rows } = parseCSV("Owner,County,State,APN,Acres,Phone\nAnn Lee,Polk,FL,1-1,10,8135550100\nBo Ray,Polk,FL,1-2,20,8135550111");
+  const imp = await (await call("import", { method: "POST", body: { rows: buildRows(rows, autoMap(headers)), status: "New lead" } })).json();
+  assert.equal(imp.parcelIds.length, 2);
+  // the fake numbers owners/parcels with short ids; the import response carries the ids the browser uses
+  tracerfyCalls = [];
+  const r = await call("skiptrace", { method: "POST", body: { parcelIds: imp.parcelIds } });
+  assert.equal(r.status, 200, await r.clone().text());
+  const out = await r.json();
+  assert.equal(tracerfyCalls.filter((c) => c.path.includes("/trace/")).length, 0); // no full lookups
+  const byPhone = Object.fromEntries(out.results.map((x) => [x.phone, x.status]));
+  assert.equal(byPhone["(813) 555-0100"], "Clean - needs approval");
+  assert.equal(byPhone["(813) 555-0111"], "DNC flagged");
+  const owners = Object.values(db[O]);
+  assert.equal(owners.find((o) => o["Owner Name"] === "Bo Ray")["DNC Status"], "On DNC list");
+  assert.equal(owners.find((o) => o["Owner Name"] === "Ann Lee")["DNC Status"], "Not checked"); // still needs your tap
+  // second run doesn't pay again
+  tracerfyCalls = [];
+  await call("skiptrace", { method: "POST", body: { parcelIds: imp.parcelIds } });
+  assert.equal(tracerfyCalls.length, 0); // Ann waits for approval, Bo is already flagged
+});

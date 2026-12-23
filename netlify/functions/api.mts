@@ -4,7 +4,7 @@ import { newCode, codeId, hashCode, checkCode, makeSession, readSession, cookieF
 import { T, list, get, update, create, createMany, updateMany, q, ConfigError } from "../../lib/airtable.mts";
 import {
   SkipConfigError, SkipApiError, skipConfigured, monthlyLimit, MAX_CREDITS_PER_LEAD,
-  lookup, dncCheck, buildQuery, pickPerson, candidates, decide, otherPhonesText, type Query,
+  lookup, dncCheck, digits as digitsOf, buildQuery, pickPerson, candidates, decide, otherPhonesText, type Query,
 } from "../../lib/skiptrace.mts";
 import {
   OutreachError, mailConfigured, mailMonthlyLimit, textingEnabled, textingConfigured, textHoursOK,
@@ -270,7 +270,7 @@ export default async (req: Request, _context: Context) => {
       }
       if (id === "candidates" && method === "GET") {
         const owners = await list(T.owners, {
-          formula: `AND({Phone}='', OR({Skip Trace Status}='', {Skip Trace Status}='Not traced'), NOT({Opted Out}))`,
+          formula: `AND(NOT({Opted Out}), OR(AND({Phone}='', OR({Skip Trace Status}='', {Skip Trace Status}='Not traced')), AND({Phone}!='', OR({DNC Status}='Not checked', {DNC Status}=''), {Skip Trace Status}='')))`,
           fields: ["Owner Name"],
         });
         const want = new Set(owners.map((o) => o.id));
@@ -312,6 +312,8 @@ export default async (req: Request, _context: Context) => {
         const ownerById = new Map(owners.map((o) => [o.id, o]));
         const results: any[] = [];
         const jobs: { parcel: any; owner: any; query: Query }[] = [];
+        // Owners who already have a phone (from an uploaded list) only need the Do Not Call check.
+        const dncJobs: { parcel: any; owner: any; phone: string }[] = [];
         const seenOwner = new Set<string>();
         for (const p of parcels) {
           const o = ownerById.get((p.fields.Owner || [])[0]);
@@ -319,6 +321,10 @@ export default async (req: Request, _context: Context) => {
           if (!o) { results.push({ parcelId: p.id, label, status: "Skipped", note: "No owner on this lead" }); continue; }
           if (o.fields["Opted Out"]) { results.push({ parcelId: p.id, label, status: "Skipped", note: "Owner opted out" }); continue; }
           if (seenOwner.has(o.id)) { results.push({ parcelId: p.id, label, status: "Skipped", note: "Same owner as another lead in this batch" }); continue; }
+          if (o.fields["Skip Trace Status"] === "Clean - needs approval") { results.push({ parcelId: p.id, label, status: "Skipped", note: "Already checked, waiting for your approval" }); continue; }
+          const dncNow = o.fields["DNC Status"] || "";
+          if (o.fields.Phone && dncNow && dncNow !== "Not checked") { results.push({ parcelId: p.id, label, status: "Skipped", note: "Number already checked" }); continue; }
+          if (o.fields.Phone) { seenOwner.add(o.id); dncJobs.push({ parcel: p, owner: o, phone: o.fields.Phone }); continue; }
           const query = buildQuery(p.fields, o.fields);
           if (!query) { results.push({ parcelId: p.id, label, status: "Skipped", note: "Needs a parcel ID with county and state, or a full mailing address" }); continue; }
           seenOwner.add(o.id);
@@ -327,7 +333,7 @@ export default async (req: Request, _context: Context) => {
         let credits = 0, hits = 0;
         const resps = jobs.length ? await lookup(jobs.map((j) => j.query)) : [];
         const picks = resps.map((r) => { credits += Number(r?.credits_deducted) || 0; return pickPerson(r); });
-        const checks = await dncCheck(picks.flatMap((pk) => candidates(pk)));
+        const checks = await dncCheck([...picks.flatMap((pk) => candidates(pk)), ...dncJobs.map((j) => j.phone)]);
         for (const c of checks.values()) credits += Number(c?.credits_deducted) || 0;
         const ownerUpdates: { id: string; fields: Record<string, any> }[] = [];
         const parcelUpdates: { id: string; fields: Record<string, any> }[] = [];
@@ -359,10 +365,22 @@ export default async (req: Request, _context: Context) => {
           }
           results.push({ parcelId: j.parcel.id, label: j.parcel.fields["Parcel Label"] || j.parcel.id, status: v.status, phone: v.phone || "", deceased: !!pk?.person?.deceased });
         });
+        for (const j of dncJobs) {
+          const c = checks.get(digitsOf(j.phone));
+          const label = j.parcel.fields["Parcel Label"] || j.parcel.id;
+          if (!c) { results.push({ parcelId: j.parcel.id, label, status: "Skipped", note: "Do Not Call check didn't answer. Try again later." }); continue; }
+          const status = c.litigator ? "Litigator" : c.is_clean === true && !c.national_dnc && !c.state_dnc ? "Clean - needs approval" : "DNC flagged";
+          const f: Record<string, any> = { "Skip Trace Status": status, "Skip Trace Date": etToday };
+          if (status === "Litigator") f["DNC Status"] = "Litigator flag";
+          if (status === "DNC flagged") f["DNC Status"] = "On DNC list";
+          ownerUpdates.push({ id: j.owner.id, fields: f });
+          results.push({ parcelId: j.parcel.id, label, status, phone: j.phone, dncOnly: true });
+        }
         await updateMany(T.owners, ownerUpdates);
         await updateMany(T.parcels, parcelUpdates);
-        if (jobs.length) {
-          await create(T.skiplog, { Run: `${etToday} · ${jobs.length} leads`, Date: etToday, "Leads Sent": jobs.length, Hits: hits, "Credits Used": credits, "Run By": user.name });
+        const sent = jobs.length + dncJobs.length;
+        if (sent) {
+          await create(T.skiplog, { Run: `${etToday} · ${sent} leads`, Date: etToday, "Leads Sent": sent, Hits: hits + dncJobs.length, "Credits Used": credits, "Run By": user.name });
         }
         return json({ results, credits, used: used + credits, limit: monthlyLimit() });
       }
@@ -411,7 +429,7 @@ export default async (req: Request, _context: Context) => {
         return f;
       });
       const made = parcels.length ? await createMany(T.parcels, parcels) : [];
-      return json({ created: made.length, owners: madeOwners.length, skipped });
+      return json({ created: made.length, owners: madeOwners.length, skipped, parcelIds: made.map((r: any) => r.id) });
     }
     if (resource === "parcels" && id && method === "GET") {
       const rec = await get(T.parcels, id);

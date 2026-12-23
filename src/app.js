@@ -629,14 +629,14 @@ function mappingStep(fileName, headers, rows) {
     if (!mapping.some((k) => ["county", "apn", "address"].includes(k))) { err.textContent = "Match at least one column to County, Parcel ID or Street address."; return; }
     go.disabled = true;
     const all = buildRows(rows, mapping);
-    let created = 0, owners = 0; const skipped = [];
+    let created = 0, owners = 0; const skipped = [], newIds = [];
     const bar = h("div", { class: "bt" }, h("span", { class: "bf", style: "width:0%" }));
     const label = h("p", { class: "muted small" }, "Starting…");
     prog.replaceChildren(bar, label);
     for (let i = 0; i < all.length; i += 40) {
       try {
         const r = await api("import", { method: "POST", body: { rows: all.slice(i, i + 40), status: status.value, phoneSource: phoneSource.value, fileName } });
-        created += r.created; owners += r.owners; skipped.push(...r.skipped);
+        created += r.created; owners += r.owners; skipped.push(...r.skipped); newIds.push(...(r.parcelIds || []));
       } catch (x) {
         err.textContent = `Stopped at row ${all[i].line}: ${x.message}. ${created} leads were added before this. Fix the problem and upload the rest.`;
         break;
@@ -651,9 +651,18 @@ function mappingStep(fileName, headers, rows) {
       skipped.length ? [h("p", {}, `${skipped.length} rows were skipped:`),
         h("ul", {}, skipped.slice(0, 50).map((s) => h("li", {}, `Row ${s.line}: ${s.reason}`))),
         skipped.length > 50 ? h("p", { class: "muted small" }, `…and ${skipped.length - 50} more.`) : null] : null,
-      h("p", { class: "note" }, "Next: go to Owners, check each new phone number against the Do Not Call lists, and set DNC Status to Clear. Then set the lead's stage to Ready to contact."),
-      h("div", { class: "row wrap" }, h("a", { class: "btn primary", href: "#/owners" }, "Go to Owners"), h("a", { class: "btn", href: "#/leads" }, "See leads"))));
+      checkBox,
+      h("div", { class: "row wrap" }, h("a", { class: "btn", href: "#/leads" }, "See leads"))));
+    // Check the new owners right away: skip trace if no phone, Do Not Call check if they have one.
+    if (!newIds.length) return;
+    const st = await api("skiptrace/status").catch(() => null);
+    if (!st?.configured) { checkBox.replaceChildren(h("p", { class: "note" }, "Add your Tracerfy key in Netlify so new uploads get checked automatically. Until then, nobody on this list can be called.")); return; }
+    checkBox.replaceChildren(h("h3", {}, "Checking the new owners against the Do Not Call lists…"));
+    const out = h("div"); checkBox.append(out);
+    await runSkipTrace(newIds, out);
+    checkBox.append(approveBanner(() => { parcelsCache = null; }));
   };
+  const checkBox = h("div");
   return h("div", {},
     h("div", { class: "card" },
       h("h3", {}, "2. Check the columns"),
