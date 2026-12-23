@@ -71,7 +71,7 @@ const TABS = {
 };
 const MORE_PATHS = ["more", "owners", "buyers", "outreach", "sources", "users", "account", "numbers", "import", "skiptrace", "hot", "new", "scripts"];
 function nav() {
-  const here = (location.hash.replace(/^#\//, "").split("/")[0]) || "";
+  const here = (location.hash.replace(/^#\//, "").split("?")[0].split("/")[0]) || "";
   const tabs = TABS[S.role === "manager" ? "manager" : "caller"];
   const active = (href) => { const p = href.slice(2); return here === p || (S.role === "manager" && p === "more" && MORE_PATHS.includes(here)) || (p === "leads" && here === "lead"); };
   return h("nav", { class: "tabbar" }, tabs.map(([href, label, icon]) =>
@@ -309,10 +309,10 @@ async function todayView() {
     h("h2", { class: "section" }, "Do next"),
     items.length ? h("div", { class: "todos" }, items) : h("div", { class: "card done" }, h("div", { class: "big" }, "✓"), h("p", {}, "You're all caught up."), h("a", { class: "btn", href: "#/import" }, "Upload a new list")),
     h("h2", { class: "section" }, "Your pipeline"),
-    h("a", { class: "stats", href: "#/leads" },
-      h("div", {}, h("b", {}, fmtNum(recs.length)), h("span", {}, "leads")),
-      h("div", {}, h("b", {}, fmtNum(ready)), h("span", {}, "ready to call")),
-      h("div", {}, h("b", {}, fmtNum(acres)), h("span", {}, "acres"))),
+    h("div", { class: "stats" },
+      h("a", { href: "#/leads?f=all" }, h("b", {}, fmtNum(recs.length)), h("span", {}, "leads")),
+      h("a", { href: "#/leads?f=ready" }, h("b", {}, fmtNum(ready)), h("span", {}, "ready to call")),
+      h("a", { href: "#/leads?f=all" }, h("b", {}, fmtNum(acres)), h("span", {}, "acres"))),
     h("p", { class: "center-link" }, h("a", { href: "#/numbers" }, "See all numbers"))));
 }
 
@@ -348,22 +348,85 @@ function leadTable(R) {
 }
 function pillClass(s) { s = String(s || ""); return s === "READY" ? "green" : s.includes("BLOCKED") ? "red" : s.startsWith("Done - Interested") ? "gold" : "grey"; }
 
+// ---------- Leads: simple cards, one row of filters
+const LEAD_FILTERS = [
+  ["all", "All", () => true],
+  ["ready", "Ready to call", (f) => f["Dial Status"] === "READY"],
+  ["phone", "Need a phone", (f) => !first(f["Owner Phone"]) && !CLOSED.includes(f.Status)],
+  ["interested", "Interested", (f) => f["Last Call Outcome"] === "Interested - send to manager" || ["Negotiating", "Under contract"].includes(f.Status)],
+  ["new", "New", (f) => ["New lead", "Researching"].includes(f.Status)],
+  ["closed", "Closed", (f) => CLOSED.includes(f.Status)],
+];
+const CLOSED = ["Assigned to buyer", "Acquired for CLT", "Dead / pass"];
+let leadsState = { f: "all", q: "", sort: "best", shown: 40 };
+// One plain-words label per lead, with a colour.
+function leadBadge(f) {
+  const d = String(f["Dial Status"] || "");
+  if (CLOSED.includes(f.Status)) return [f.Status, "grey"];
+  if (f["Last Call Outcome"] === "Interested - send to manager" || ["Negotiating", "Under contract"].includes(f.Status)) return [f.Status === "Under contract" ? "Under contract" : f.Status === "Negotiating" ? "Negotiating" : "Interested", "gold"];
+  if (d === "READY") return ["Ready to call", "green"];
+  if (d.startsWith("Wait")) return ["Ready at 8am", "green"];
+  if (d === "Callback scheduled") return [`Call back ${f["Next Call Date"] ? new Date(f["Next Call Date"] + "T12:00").toLocaleDateString("en-US", { month: "short", day: "numeric" }) : "later"}`, "blue"];
+  if (d.includes("opted out")) return ["Do not call", "red"];
+  if (d.startsWith("Done - ")) return [d.replace("Done - ", ""), "grey"];
+  if (d === "Max attempts reached") return ["Tried 6 times", "grey"];
+  if (!first(f["Owner Phone"])) return ["Needs a phone", "plain"];
+  if (d.includes("DNC not clear")) return ["Not cleared yet", "plain"];
+  return [f.Status || "New lead", "plain"];
+}
+// County records shout in capitals; show names the way people write them.
+function niceName(n) {
+  n = String(n || "");
+  if (n !== n.toUpperCase()) return n;
+  return n.toLowerCase().replace(/\b([a-z])([a-z']*)/g, (m, a, b) => a.toUpperCase() + b)
+    .replace(/\b(Llc|Inc|Lp|Llp|Ii|Iii|Iv|Jr|Sr)\b/g, (m) => (["Jr", "Sr"].includes(m) ? m : m.toUpperCase()));
+}
+function leadCard(r) {
+  const f = r.fields;
+  const [badge, tone] = leadBadge(f);
+  const place = [f.County ? `${f.County} County` : "", f.State].filter(Boolean).join(", ");
+  const acres = f.Acres ? `${fmtNum(f.Acres, f.Acres < 10 ? 2 : 0)} acres` : "Acres unknown";
+  const extra = [arr(f["Lead Signals"]).slice(0, 2).join(" · "), Number(f["CLT Score (0-100)"]) >= 70 ? "Good land-trust fit" : ""].filter(Boolean).join(" · ");
+  return h("a", { class: "leadcard", href: `#/lead/${r.id}` },
+    h("div", { class: "lc1" }, h("b", {}, acres), h("span", { class: `badge ${tone}` }, badge)),
+    h("div", { class: "lc2" }, place || "Location unknown"),
+    h("div", { class: "lc3" }, niceName(first(f["Owner Name (lookup)"])) || "Owner unknown", extra ? h("span", {}, " · ", extra) : null));
+}
 async function leadsView() {
+  const want = new URLSearchParams(location.hash.split("?")[1] || "").get("f");
+  if (want && LEAD_FILTERS.some(([k]) => k === want)) leadsState.f = want;
   mount(shell("Leads", loading()));
   let recs; try { recs = await loadParcels(true); } catch (e) { return mount(shell("Leads", errorBox(e))); }
-  const search = h("input", { type: "search", placeholder: "Search label, county, owner, APN…" });
-  const status = h("select", {}, h("option", { value: "" }, "All stages"), [...new Set(recs.map((r) => r.fields.Status).filter(Boolean))].map((c) => h("option", { value: c }, c)));
-  const out = h("div");
+  const search = h("input", { type: "search", placeholder: "Search owner, county or parcel ID", value: leadsState.q });
+  const sort = h("select", { "aria-label": "Sort" },
+    [["best", "Best first"], ["big", "Biggest first"], ["new", "Newest first"]].map(([v, l]) => h("option", { value: v, selected: leadsState.sort === v ? true : null }, l)));
+  const chips = h("div", { class: "chiprow", role: "tablist" });
+  const list = h("div", { class: "leadlist" });
   const draw = () => {
-    const s = search.value.toLowerCase();
-    out.replaceChildren(leadTable(recs.filter((r) => {
-      const f = r.fields;
-      const hay = [f["Parcel Label"], f.County, f.State, f["APN / Parcel ID"], first(f["Owner Name (lookup)"])].join(" ").toLowerCase();
-      return (!s || hay.includes(s)) && (!status.value || f.Status === status.value);
-    })));
+    const q = leadsState.q.toLowerCase();
+    const match = (r) => !q || [r.fields["Parcel Label"], r.fields.County, r.fields.State, r.fields["APN / Parcel ID"], first(r.fields["Owner Name (lookup)"])].join(" ").toLowerCase().includes(q);
+    const base = recs.filter(match);
+    chips.replaceChildren(...LEAD_FILTERS.map(([k, label, test]) => {
+      const n = base.filter((r) => test(r.fields)).length;
+      return h("button", { type: "button", class: "chipbtn" + (leadsState.f === k ? " on" : ""), role: "tab", onclick: () => { leadsState.f = k; leadsState.shown = 40; draw(); } }, label, h("span", {}, n));
+    }));
+    const test = LEAD_FILTERS.find(([k]) => k === leadsState.f)[2];
+    let R = base.filter((r) => test(r.fields));
+    if (leadsState.sort === "big") R = [...R].sort((a, b) => (Number(b.fields.Acres) || 0) - (Number(a.fields.Acres) || 0));
+    if (leadsState.sort === "new") R = [...R].sort((a, b) => String(b.fields["Date Found"] || "").localeCompare(String(a.fields["Date Found"] || "")));
+    const empty = { ready: "Nobody is ready to call right now.", phone: "Every lead has a phone number.", interested: "No interested owners yet.", new: "No new leads.", closed: "Nothing closed yet." }[leadsState.f] || "No leads match.";
+    list.replaceChildren(
+      ...(R.length ? R.slice(0, leadsState.shown).map(leadCard) : [h("div", { class: "card empty" }, q ? "No leads match your search." : empty)]),
+      R.length > leadsState.shown ? h("button", { class: "btn wide", type: "button", onclick: () => { leadsState.shown += 40; draw(); } }, `Show more (${R.length - leadsState.shown} left)`) : null);
   };
-  search.oninput = status.onchange = draw; draw();
-  mount(shell("Leads", h("div", { class: "filters" }, search, status, h("a", { class: "btn primary", href: "#/new" }, "+ New lead"), h("a", { class: "btn", href: "#/import" }, "⇪ Upload list"), h("a", { class: "btn", href: "#/skiptrace" }, "🔎 Skip trace")), out));
+  search.oninput = () => { leadsState.q = search.value; leadsState.shown = 40; draw(); };
+  sort.onchange = () => { leadsState.sort = sort.value; draw(); };
+  draw();
+  mount(shell("",
+    h("div", { class: "pagehead" }, h("h1", {}, "Leads"), h("a", { class: "btn primary round", href: "#/new", "aria-label": "Add a lead" }, "+ Add")),
+    h("div", { class: "searchrow" }, search, sort),
+    chips, list,
+    h("p", { class: "center-link" }, h("a", { href: "#/import" }, "Upload a list instead"))));
 }
 
 // Field editor definitions for the lead detail page
@@ -904,7 +967,7 @@ async function usersView(topNote) {
 // ---------- router
 async function route() {
   if (!S.user) return loginScreen();
-  const [path, id] = location.hash.replace(/^#\//, "").split("/");
+  const [path, id] = location.hash.replace(/^#\//, "").split("?")[0].split("/");
   const manager = S.role === "manager";
   if (S.missing.includes("AIRTABLE_TOKEN") || S.missing.includes("AIRTABLE_BASE_ID")) return mount(shell("Setup", setupScreen()));
   switch (path) {
