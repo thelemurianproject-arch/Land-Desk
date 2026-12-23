@@ -437,3 +437,153 @@ test("only managers can create accounts, and new callers are callers", async () 
   assert.deepEqual(globalThis.__idUsers[0].app_metadata.roles, ["caller"]);
   assert.equal((await call("users", { method: "POST", body: { email: "ana@example.com", password: "Land-abcd-efgh" } })).status, 409);
 });
+
+// ---------- full workflow: one lead from upload to call, mail and text ----------
+// Mirrors the Airtable "Dial Status" formula (field fldNgm7mJGl1mjYin), which Airtable computes itself.
+function dialStatus(p, o, hourET) {
+  if (!["Ready to contact", "Contacted"].includes(p.Status)) return "Not in calling stage";
+  if (!o.Phone) return "No phone";
+  if (o["Opted Out"]) return "BLOCKED - opted out";
+  const dnc = o["DNC Status"] || "";
+  if (!dnc || /Not checked|DNC|Litigator/.test(dnc)) return "BLOCKED - DNC not clear";
+  if (["Asked not to be called", "Wrong number", "Not interested", "Interested - send to manager"].includes(p["Last Call Outcome"])) return `Done - ${p["Last Call Outcome"]}`;
+  if ((p["Call Attempts"] || 0) >= 6) return "Max attempts reached";
+  if (hourET < 8 || hourET >= 20) return "Wait - outside 8am-8pm ET";
+  return "READY";
+}
+
+test("workflow: upload → skip trace → approve → call → mail → text, with every gate holding", async () => {
+  const P = "tbl95ljz29pzmCOYU", O = "tblG2XwXNuby6fU8W";
+  db = { [P]: {}, [O]: {}, tblWhQs6qC0bMcsUI: {}, tblEKarT8JFwGYO5G: {} };
+  const boss = { id: "u2", email: "boss@example.com", roles: ["manager"] };
+  const caller = { id: "u1", email: "ana@example.com", name: "Ana", roles: ["caller"] };
+  // Airtable fills these lookups and the formula itself; the fake does it here.
+  const refresh = (hour) => { for (const p of Object.values(db[P])) {
+    const o = db[O][p.Owner?.[0]] || {};
+    p["Dial Status"] = dialStatus(p, o, hour);
+    p["Owner Phone"] = o.Phone ? [o.Phone] : []; p["Owner Name (lookup)"] = [o["Owner Name"]];
+  } };
+
+  // 1. Manager uploads a list: one owner, no phone.
+  setUser(boss);
+  const { headers, rows } = parseCSV("Owner,Mailing Address,County,State,APN,Acres\nANN LEE,\"1 Elm St, Tampa, FL 33601\",Polk,FL,25-26-36-000000-013010,12");
+  let r = await call("import", { method: "POST", body: { rows: buildRows(rows, autoMap(headers)), status: "Ready to contact", fileName: "list.csv" } });
+  assert.equal(r.status, 200);
+  const [pid] = Object.keys(db[P]); const [oid] = Object.keys(db[O]);
+  // Airtable ids are rec + 14 characters; the fake makes shorter ones, so rename them.
+  const PID = "recPARCEL00000001", OID = "recOWNER000000001";
+  db[P][PID] = { ...db[P][pid], Owner: [OID] }; delete db[P][pid];
+  db[O][OID] = db[O][oid]; delete db[O][oid];
+  assert.equal(db[O][OID]["DNC Status"], "Not checked");
+
+  // 2. Not callable yet: no phone.
+  refresh(12);
+  assert.equal(db[P][PID]["Dial Status"], "No phone");
+  setUser(caller);
+  assert.equal((await (await call("queue")).json()).records.length, 0);
+
+  // 3. Skip trace finds a number; still blocked until the manager approves.
+  setUser(boss);
+  r = await call("skiptrace/candidates");
+  assert.deepEqual((await r.json()).parcelIds, [PID]);
+  r = await call("skiptrace", { method: "POST", body: { parcelIds: [PID] } });
+  assert.equal(r.status, 200);
+  assert.equal((await r.json()).results[0].status, "Clean - needs approval");
+  assert.equal(db[O][OID].Phone, "(813) 555-0100");
+  refresh(12);
+  assert.equal(db[P][PID]["Dial Status"], "BLOCKED - DNC not clear");
+
+  // 4. Manager approves; the lead reaches the caller's queue (but not at 9pm Eastern).
+  r = await call("skiptrace/approve", { method: "POST" });
+  assert.equal((await r.json()).approved, 1);
+  assert.equal(db[O][OID]["DNC Status"], "Clear");
+  refresh(20);
+  assert.equal(db[P][PID]["Dial Status"], "Wait - outside 8am-8pm ET");
+  refresh(12);
+  setUser(caller);
+  const q = await (await call("queue")).json();
+  assert.equal(q.records.length, 1);
+  assert.equal(q.records[0].fields["Owner Phone"][0], "(813) 555-0100");
+  assert.ok(!("Target Offer" in q.records[0].fields));
+
+  // 5. Caller logs a no-answer, then an interested owner; the lead leaves the queue.
+  r = await call(`call/${PID}`, { method: "POST", body: { outcome: "No answer / voicemail" } });
+  assert.equal(r.status, 200);
+  refresh(12);
+  assert.equal(db[P][PID]["Dial Status"], "READY");
+  r = await call(`call/${PID}`, { method: "POST", body: { outcome: "Interested - send to manager", notes: "Call back with a number" } });
+  assert.equal(r.status, 200);
+  refresh(12);
+  assert.equal(db[P][PID]["Dial Status"], "Done - Interested - send to manager");
+  assert.equal(db[P][PID]["Call Attempts"], 2);
+  assert.equal(db[O][OID]["Contact Status"], "Interested");
+});
+
+test("workflow: mail goes out, text waits 5 days after mail, opted-out owner gets nothing", async () => {
+  const P = "tbl95ljz29pzmCOYU", O = "tblG2XwXNuby6fU8W";
+  const PID = "recPARCEL00000001", OID = "recOWNER000000001", OID2 = "recOWNER000000002", PID2 = "recPARCEL00000002";
+  db = {
+    [P]: { [PID]: { ...activeLead, Owner: [OID], "Parcel Label": "Polk 12 ac" }, [PID2]: { ...activeLead, Owner: [OID2] } },
+    [O]: { [OID]: { ...mailOwner, Phone: "(813) 555-0100", "DNC Status": "Clear" },
+           [OID2]: { ...mailOwner, "Owner Name": "Opted Out Owner", Phone: "(813) 555-0199", "DNC Status": "Clear", "Opted Out": true } },
+    tblEKarT8JFwGYO5G: {},
+  };
+  const sent = [];
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = async (url, init = {}) => {
+    const u = new URL(url);
+    if (u.hostname === "api.lob.com") { sent.push({ via: "lob", body: JSON.parse(init.body) }); return new Response(JSON.stringify({ id: "ltr_1" }), { status: 200 }); }
+    if (u.hostname === "api.twilio.com") { sent.push({ via: "twilio", body: Object.fromEntries(new URLSearchParams(init.body)) }); return new Response(JSON.stringify({ sid: "SM1" }), { status: 201 }); }
+    return realFetch(url, init);
+  };
+  Object.assign(process.env, { NODE_ENV: "test", LOB_API_KEY: "test_x", MAIL_FROM_ADDRESS: "9 Main St, Tampa, FL 33602",
+    TEXTING_ENABLED: "true", TWILIO_ACCOUNT_SID: "AC1", TWILIO_AUTH_TOKEN: "tok", TWILIO_MESSAGING_SERVICE_SID: "MG1" });
+  try {
+    setUser({ id: "u2", email: "boss@example.com", roles: ["manager"] });
+    process.env.TEST_NOW = "2026-12-14T17:00:00Z"; // noon Eastern
+    let r = await call("mail/run", { method: "POST" });
+    const m = await r.json();
+    assert.equal(m.sent.length, 1, JSON.stringify(m));
+    assert.equal(sent.filter((s) => s.via === "lob").length, 1);
+    assert.equal(sent[0].body.to.name, "Ann Lee");
+    assert.equal(db[O][OID]["Mail Step"], 1);
+    assert.equal(db[O][OID2]["Mail Step"], undefined);
+
+    // Same day: too soon to text.
+    r = await call(`texts/send/${OID}`, { method: "POST", body: { parcelId: PID } });
+    assert.equal(r.status, 409);
+
+    // A week later at noon: text 1 goes out, with STOP wording.
+    process.env.TEST_NOW = "2026-12-21T17:00:00Z";
+    r = await call(`texts/send/${OID}`, { method: "POST", body: { parcelId: PID } });
+    assert.equal(r.status, 200, await r.clone().text());
+    const t = sent.find((s) => s.via === "twilio");
+    assert.equal(t.body.To, "+18135550100");
+    assert.match(t.body.Body, /Reply STOP to opt out/);
+    assert.equal(db[O][OID]["Texts Sent"], 1);
+
+    // 9pm Eastern: refused. Opted-out owner: refused.
+    process.env.TEST_NOW = "2026-12-29T02:00:00Z";
+    assert.equal((await call(`texts/send/${OID}`, { method: "POST", body: { parcelId: PID } })).status, 409);
+    process.env.TEST_NOW = "2026-12-21T17:00:00Z";
+    assert.equal((await call(`texts/send/${OID2}`, { method: "POST", body: { parcelId: PID2 } })).status, 409);
+    assert.equal(sent.filter((s) => s.via === "twilio").length, 1);
+  } finally {
+    globalThis.fetch = realFetch;
+    for (const k of ["LOB_API_KEY", "MAIL_FROM_ADDRESS", "TEXTING_ENABLED", "TWILIO_ACCOUNT_SID", "TWILIO_AUTH_TOKEN", "TWILIO_MESSAGING_SERVICE_SID", "TEST_NOW"]) delete process.env[k];
+  }
+});
+
+test("Tracerfy out of credits gives a clear message and changes nothing", async () => {
+  setUser({ id: "u2", email: "boss@example.com", roles: ["manager"] });
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = async (url, init) => new URL(url).hostname === "tracerfy.com" ? new Response("{}", { status: 402 }) : realFetch(url, init);
+  db.tbl95ljz29pzmCOYU.recAAAAAAAAAAAAAA = { ...db.tbl95ljz29pzmCOYU.recA, State: "FL", Owner: ["recO1AAAAAAAAAAAA"] };
+  db.tblG2XwXNuby6fU8W.recO1AAAAAAAAAAAA = { "Owner Name": "Jane Doe" };
+  try {
+    const r = await call("skiptrace", { method: "POST", body: { parcelIds: ["recAAAAAAAAAAAAAA"] } });
+    assert.equal(r.status, 402);
+    assert.match((await r.json()).error, /out of credits/);
+    assert.equal(db.tblG2XwXNuby6fU8W.recO1AAAAAAAAAAAA["Skip Trace Status"], undefined);
+  } finally { globalThis.fetch = realFetch; }
+});

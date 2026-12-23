@@ -4,7 +4,8 @@
   "description": "",
   "scripts": {
     "build": "esbuild src/app.js --bundle --minify --format=esm --target=es2020 --outfile=public/app.js",
-    "test": "node --test test/"
+    "test": "NODE_ENV=test node --test test/api.test.mjs",
+    "pretest": "esbuild netlify/functions/api.mts --bundle --platform=node --format=esm --alias:@netlify/identity=./test/mock-identity.mjs --outfile=test/.api.bundle.mjs --log-level=warning && esbuild netlify/functions/sms-inbound.mts --bundle --platform=node --format=esm --alias:@netlify/identity=./test/mock-identity.mjs --outfile=test/.sms.bundle.mjs --log-level=warning"
   },
   "keywords": [],
   "author": "",
