@@ -1,18 +1,24 @@
-// Access-code login. Each person has a code like K7QM-4TXP-9CWH.
-// The first 4 characters find their Team row; the full code is checked against a scrypt hash.
+// Access-code login. Each person has a code like bear-river-42 (two words and a number).
+// The first letters find their Team row; the full code is checked against a scrypt hash.
+// Wrong tries are limited (see throttle.mts), so short codes stay safe.
 // After login the browser holds a signed, HttpOnly session cookie (no passwords, no emails).
 import { createHmac, createHash, randomBytes, randomInt, scryptSync, timingSafeEqual } from "node:crypto";
+import { WORDS } from "./words.mts";
 
-export const ALPHABET = "23456789ABCDEFGHJKMNPQRSTUVWXYZ"; // no 0/O, 1/I/L
 export const COOKIE = "ld_session";
 const MAX_AGE = 14 * 24 * 3600; // 14 days
 
 export function newCode() {
-  const pick = () => Array.from({ length: 4 }, () => ALPHABET[randomInt(ALPHABET.length)]).join("");
-  return `${pick()}-${pick()}-${pick()}`;
+  const a = WORDS[randomInt(WORDS.length)];
+  let b = WORDS[randomInt(WORDS.length)];
+  while (b === a) b = WORDS[randomInt(WORDS.length)];
+  return `${a}-${b}-${randomInt(10, 100)}`;
 }
+// Case, spaces and dashes never matter: "Bear River 42" = "bear-river-42".
 export const normalizeCode = (s: unknown) => String(s ?? "").toUpperCase().replace(/[^0-9A-Z]/g, "");
-export const codeId = (code: string) => normalizeCode(code).slice(0, 4);
+export const codeId = (code: string) => normalizeCode(code).slice(0, 3);
+// Rows to look at for a typed code (new codes use 3 letters; the first codes made used 4).
+export const codeIdsFor = (given: string) => [...new Set([normalizeCode(given).slice(0, 3), normalizeCode(given).slice(0, 4)])];
 
 export function hashCode(code: string) {
   const salt = randomBytes(16);

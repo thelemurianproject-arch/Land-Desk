@@ -429,8 +429,8 @@ test("STOP reply opts the owner out of calls and texts", async () => {
 });
 
 // ---------- access-code login ----------
-const loginWith = async (code) => {
-  const r = await handler(new Request("https://app.test/api/login", { method: "POST", headers: { "Content-Type": "application/json", origin: "https://app.test" }, body: JSON.stringify({ code }) }), {});
+const loginWith = async (code, ip = "10.0.0.1") => {
+  const r = await handler(new Request("https://app.test/api/login", { method: "POST", headers: { "Content-Type": "application/json", origin: "https://app.test", "x-nf-client-connection-ip": ip }, body: JSON.stringify({ code }) }), { ip });
   const set = r.headers.get("set-cookie") || "";
   return { status: r.status, cookie: set.split(";")[0], set };
 };
@@ -455,11 +455,11 @@ test("manager makes a code, the person logs in with it, a new code replaces it, 
   assert.equal((await call("users", { method: "POST", body: { name: "Ana" } })).status, 403);
   setUser({ id: "u2", email: "boss@example.com", roles: ["manager"] });
   const made = await (await call("users", { method: "POST", body: { name: "Ana", role: "caller" } })).json();
-  assert.match(made.code, /^[2-9A-Z]{4}-[2-9A-Z]{4}-[2-9A-Z]{4}$/);
+  assert.match(made.code, /^[a-z]+-[a-z]+-[1-9][0-9]$/); // like bear-river-42
   const row = Object.entries(db[TEAM]).find(([, f]) => f.Name === "Ana");
   assert.ok(!JSON.stringify(row[1]).includes(made.code.replace(/-/g, ""))); // only a hash is stored
-  assert.equal((await loginWith("WRNG-WRNG-WRNG")).status, 401);
-  const ana = await loginWith(made.code.toLowerCase());
+  assert.equal((await loginWith("wrong-words-11")).status, 401);
+  const ana = await loginWith(made.code.toUpperCase().replace(/-/g, " ")); // case and spaces don't matter
   assert.equal(ana.status, 200);
   cookie = ana.cookie;
   const me = await (await call("me")).json();
@@ -657,4 +657,19 @@ test("upload with phones: only a Do Not Call check runs, flagged numbers are blo
   tracerfyCalls = [];
   await call("skiptrace", { method: "POST", body: { parcelIds: imp.parcelIds } });
   assert.equal(tracerfyCalls.length, 0); // Ann waits for approval, Bo is already flagged
+});
+
+test("wrong codes are limited: 5 per device per 15 minutes; the setup code still works when everyone is paused", async () => {
+  setUser({ id: "u2", email: "boss@example.com", roles: ["manager"] });
+  const made = await (await call("users", { method: "POST", body: { name: "Lee", role: "caller" } })).json();
+  for (let i = 0; i < 5; i++) assert.equal((await loginWith(`nope-nope-${10 + i}`, "10.9.9.9")).status, 401);
+  const r = await loginWith(made.code, "10.9.9.9"); // even the right code waits
+  assert.equal(r.status, 429);
+  assert.equal((await loginWith(made.code, "10.8.8.8")).status, 200); // another device is fine
+  // 30 wrong tries across all devices in an hour pause everyone but the setup code
+  for (let i = 0; i < 30; i++) await loginWith(`nope-nope-${10 + (i % 80)}`, `10.1.${i}.1`);
+  assert.equal((await loginWith(made.code, "10.7.7.7")).status, 429);
+  process.env.SETUP_CODE = "moonland-reset-2026";
+  assert.equal((await loginWith("moonland-reset-2026", "10.7.7.7")).status, 200);
+  delete process.env.SETUP_CODE;
 });

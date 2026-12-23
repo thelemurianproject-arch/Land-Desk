@@ -1,6 +1,7 @@
 import type { Config, Context } from "@netlify/functions";
 import { createHash } from "node:crypto";
-import { newCode, codeId, hashCode, checkCode, makeSession, readSession, cookieFrom, setCookie, clearCookie, isSetupCode, normalizeCode } from "../../lib/session.mts";
+import { loginBlocked, loginFailed } from "../../lib/throttle.mts";
+import { newCode, codeId, codeIdsFor, hashCode, checkCode, makeSession, readSession, cookieFrom, setCookie, clearCookie, isSetupCode, normalizeCode } from "../../lib/session.mts";
 import { T, list, get, update, create, createMany, updateMany, q, ConfigError } from "../../lib/airtable.mts";
 import {
   SkipConfigError, SkipApiError, skipConfigured, monthlyLimit, MAX_CREDITS_PER_LEAD,
@@ -60,7 +61,7 @@ async function body(req: Request) {
   try { return await req.json(); } catch { return {}; }
 }
 
-export default async (req: Request, _context: Context) => {
+export default async (req: Request, context: Context) => {
   try {
     const url = new URL(req.url);
     const parts = url.pathname.replace(/^\/api\/?/, "").split("/").filter(Boolean);
@@ -77,13 +78,19 @@ export default async (req: Request, _context: Context) => {
     if (resource === "login" && method === "POST") {
       const b = await body(req);
       const given = normalizeCode(b.code);
+      const ip = String((context as any)?.ip || req.headers.get("x-nf-client-connection-ip") || "unknown");
+      const blocked = await loginBlocked(ip);
+      if (blocked.ip) throw new HttpError(429, "Too many wrong codes from this device. Wait 15 minutes and try again.");
+      // The setup code still works when everyone's limit is hit, so the owner can always get in.
+      if (blocked.all && !isSetupCode(given)) throw new HttpError(429, "Too many wrong codes were tried. Logins are paused for up to an hour. Ask your manager.");
       if (isSetupCode(given)) {
         return json({ ok: true }, 200, { "Set-Cookie": setCookie(makeSession({ uid: "setup", role: "manager", name: "Manager (setup code)", cid: setupPrint() })) });
       }
-      const cid = codeId(given);
-      const rows = given.length === 12 ? await list(T.team, { formula: `AND({Code ID}='${cid}', {Active})` }) : [];
-      const row = rows.find((r) => r.fields.Active && r.fields["Code ID"] === cid && checkCode(given, r.fields["Code Hash"]));
-      if (!row) { await pause(1200); throw new HttpError(401, "That code isn't right. Check it with your manager."); }
+      const ids = codeIdsFor(given);
+      const rows = given.length >= 6 ? await list(T.team, { formula: `AND(OR(${ids.map((x) => `{Code ID}='${x}'`).join(",")}), {Active})` }) : [];
+      const row = rows.find((r) => r.fields.Active && ids.includes(r.fields["Code ID"]) && checkCode(given, r.fields["Code Hash"]));
+      if (!row) { await loginFailed(ip); await pause(1200); throw new HttpError(401, "That code isn't right. Check it with your manager."); }
+      const cid = String(row.fields["Code ID"]);
       await update(T.team, row.id, { "Last Login": new Date().toISOString() });
       const role = row.fields.Role === "manager" ? "manager" : "caller";
       return json({ ok: true }, 200, { "Set-Cookie": setCookie(makeSession({ uid: row.id, role, name: String(row.fields.Name || ""), cid })) });
@@ -504,10 +511,10 @@ export default async (req: Request, _context: Context) => {
     // --- Team: access codes (manager only; enforced above)
     if (resource === "users") {
       const freshCode = async () => {
-        for (let i = 0; i < 5; i++) {
+        for (let i = 0; i < 8; i++) {
           const code = newCode();
-          const clash = await list(T.team, { formula: `{Code ID}='${codeId(code)}'`, fields: ["Code ID"] });
-          if (!clash.some((r) => r.fields["Code ID"] === codeId(code))) return code;
+          const same = await list(T.team, { formula: `{Code ID}='${codeId(code)}'`, fields: ["Code ID", "Code Hash"] });
+          if (!same.some((r) => r.fields["Code ID"] === codeId(code) && checkCode(code, r.fields["Code Hash"]))) return code;
         }
         throw new HttpError(500, "Could not make a unique code. Try again.");
       };

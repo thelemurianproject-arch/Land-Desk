@@ -87,7 +87,7 @@ setInterval(() => { const c = document.getElementById("clock"); if (c) c.textCon
 
 // ---------- auth screens
 function loginScreen(msg) {
-  const code = h("input", { type: "password", placeholder: "Access code", autocomplete: "current-password", autocapitalize: "characters", spellcheck: "false", required: true });
+  const code = h("input", { type: "text", placeholder: "Your code, like bear-river-42", autocomplete: "off", autocapitalize: "none", spellcheck: "false", required: true });
   const err = h("div", { class: "form-error" }, msg || "");
   const btn = h("button", { class: "btn primary", type: "submit" }, "Log in");
   const form = h("form", {

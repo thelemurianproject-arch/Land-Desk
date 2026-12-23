@@ -11,6 +11,7 @@
   "author": "",
   "license": "ISC",
   "dependencies": {
+    "@netlify/blobs": "^11.1.15",
     "@netlify/functions": "^7.0.0"
   },
   "devDependencies": {
