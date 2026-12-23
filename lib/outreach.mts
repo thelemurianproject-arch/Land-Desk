@@ -37,8 +37,16 @@ export const MAIL_STEPS = [
 export const mailConfigured = () => Boolean(process.env.LOB_API_KEY && process.env.MAIL_FROM_ADDRESS);
 export const mailMonthlyLimit = () => Number(process.env.MAIL_MONTHLY_PIECES) || 100;
 
+// Mail follows its own rule: owners on Do Not Call or who asked not to be called still get mail.
+// Only the "No Mail" box (owner asked us to stop mailing) or a finished conversation stops it.
+const MAIL_STOP_OUTCOMES = ["Not interested", "Interested - send to manager"];
+function mailAllowed(o: Record<string, any>, p: Record<string, any>) {
+  if (o["No Mail"] || ["Not interested", "Interested"].includes(o["Contact Status"])) return false;
+  return ACTIVE_STAGES.includes(p.Status) && !MAIL_STOP_OUTCOMES.includes(p["Last Call Outcome"]);
+}
+
 export function mailDue(o: Record<string, any>, p: Record<string, any>, today: string) {
-  if (!ownerIsReachable(o) || !leadIsActive(p)) return null;
+  if (!mailAllowed(o, p)) return null;
   const to = splitAddress(o["Mailing Address"]);
   if (!to) return null;
   const step = Number(o["Mail Step"]) || 0;

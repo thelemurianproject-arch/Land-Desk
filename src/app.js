@@ -450,7 +450,7 @@ function ownerCard(o, after, parcelId) {
     const n = await runSkipTrace([parcelId], skipOut);
     if (n) { after && after(); } else { btn.disabled = false; }
   } }, f["Skip Trace Status"] ? "🔎 Skip trace again" : "🔎 Skip trace this owner") : null;
-  const fields = [["Owner Name", "text"], ["Owner Type", "select"], ["Phone", "tel"], ["Email", "email"], ["Mailing Address", "text"], ["Phone Source", "select"], ["DNC Status", "select"], ["Opted Out", "check"], ["Contact Status", "select"], ["Motivation Notes", "textarea"]];
+  const fields = [["Owner Name", "text"], ["Owner Type", "select"], ["Phone", "tel"], ["Email", "email"], ["Mailing Address", "text"], ["Phone Source", "select"], ["DNC Status", "select"], ["Opted Out", "check"], ["No Mail", "check"], ["Contact Status", "select"], ["Motivation Notes", "textarea"]];
   const err = h("div", { class: "form-error" });
   const form = h("form", {
     class: "card", onsubmit: async (e) => {
@@ -459,7 +459,7 @@ function ownerCard(o, after, parcelId) {
       catch (x) { err.textContent = x.message; }
     },
   }, h("h3", {}, "Owner"),
-    h("p", { class: "note" }, "Only owners with DNC Status = Clear can reach the Dial Queue. Set Clear only after checking the number against the Do Not Call Registry."),
+    h("p", { class: "note" }, "Only owners with DNC Status = Clear can reach the Dial Queue. Set Clear only after checking the number against the Do Not Call Registry. Opted Out stops calls and texts on every lead. Mail still goes out unless you tick No Mail (when the owner asks us to stop mailing)."),
     h("div", { class: "formgrid" }, fields.map(([name, type]) => h("label", { class: type === "textarea" ? "wide" : "" }, h("span", {}, name), input(name, type, f[name])))),
     skipInfo,
     h("div", { class: "row wrap" }, h("button", { class: "btn", type: "submit" }, "Save owner"), skipBtn), err, skipOut);
@@ -773,7 +773,7 @@ async function ownersView() {
   const draw = () => {
     const s = search.value.toLowerCase();
     list.replaceChildren(...recs.filter((r) => !s || JSON.stringify(r.fields).toLowerCase().includes(s)).map((o) =>
-      h("details", { class: "card" }, h("summary", {}, `${o.fields["Owner Name"] || "(no name)"} · DNC: ${o.fields["DNC Status"] || "Not checked"}${o.fields["Skip Trace Status"] ? " · " + o.fields["Skip Trace Status"] : ""}${o.fields["Opted Out"] ? " · OPTED OUT" : ""}`),
+      h("details", { class: "card" }, h("summary", {}, `${o.fields["Owner Name"] || "(no name)"} · DNC: ${o.fields["DNC Status"] || "Not checked"}${o.fields["Skip Trace Status"] ? " · " + o.fields["Skip Trace Status"] : ""}${o.fields["Opted Out"] ? " · OPTED OUT" : ""}${o.fields["No Mail"] ? " · NO MAIL" : ""}`),
         ownerCard(o, ownersView))));
   };
   search.oninput = draw; draw();

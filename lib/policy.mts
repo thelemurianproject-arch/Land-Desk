@@ -52,7 +52,7 @@ export const PARCEL_EDITABLE = [
 
 export const OWNER_EDITABLE = [
   "Owner Name", "Owner Type", "Mailing Address", "Phone", "Email", "Contact Status",
-  "Motivation Notes", "DNC Status", "Opted Out", "Phone Source",
+  "Motivation Notes", "DNC Status", "Opted Out", "No Mail", "Phone Source",
 ];
 
 export const BUYER_EDITABLE = [

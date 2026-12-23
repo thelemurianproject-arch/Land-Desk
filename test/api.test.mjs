@@ -331,7 +331,9 @@ test("mail sequence timing and stop rules", () => {
   assert.equal(mailDue({ ...mailOwner, "Mail Step": 1, "Last Mail Date": "2026-12-01" }, activeLead, "2026-12-12"), null); // 11 days < 21
   assert.equal(mailDue({ ...mailOwner, "Mail Step": 1, "Last Mail Date": "2026-11-20" }, activeLead, "2026-12-12").kind, "postcard");
   assert.equal(mailDue({ ...mailOwner, "Mail Step": 3, "Last Mail Date": "2026-01-01" }, activeLead, "2026-12-12"), null);
-  assert.equal(mailDue({ ...mailOwner, "Opted Out": true }, activeLead, "2026-12-12"), null);
+  // Do Not Call / opted out of calls: mail is still allowed. No Mail stops it.
+  assert.equal(mailDue({ ...mailOwner, "Opted Out": true, "Contact Status": "Do not contact", "DNC Status": "On national DNC" }, { ...activeLead, "Last Call Outcome": "Asked not to be called" }, "2026-12-12").kind, "letter");
+  assert.equal(mailDue({ ...mailOwner, "No Mail": true }, activeLead, "2026-12-12"), null);
   assert.equal(mailDue(mailOwner, { ...activeLead, "Last Call Outcome": "Not interested" }, "2026-12-12"), null);
   assert.equal(mailDue(mailOwner, { ...activeLead, Status: "Negotiating" }, "2026-12-12"), null);
   assert.equal(mailDue({ ...mailOwner, "Mailing Address": "somewhere" }, activeLead, "2026-12-12"), null);
@@ -521,13 +523,14 @@ test("workflow: upload → skip trace → approve → call → mail → text, wi
   assert.equal(db[O][OID]["Contact Status"], "Interested");
 });
 
-test("workflow: mail goes out, text waits 5 days after mail, opted-out owner gets nothing", async () => {
+test("workflow: mail goes out (even to opted-out owners), No Mail stops it, texts wait and skip opted-out owners", async () => {
   const P = "tbl95ljz29pzmCOYU", O = "tblG2XwXNuby6fU8W";
   const PID = "recPARCEL00000001", OID = "recOWNER000000001", OID2 = "recOWNER000000002", PID2 = "recPARCEL00000002";
   db = {
-    [P]: { [PID]: { ...activeLead, Owner: [OID], "Parcel Label": "Polk 12 ac" }, [PID2]: { ...activeLead, Owner: [OID2] } },
+    [P]: { [PID]: { ...activeLead, Owner: [OID], "Parcel Label": "Polk 12 ac" }, [PID2]: { ...activeLead, Owner: [OID2] }, recPARCEL00000003: { ...activeLead, Owner: ["recOWNER000000003"] } },
     [O]: { [OID]: { ...mailOwner, Phone: "(813) 555-0100", "DNC Status": "Clear" },
-           [OID2]: { ...mailOwner, "Owner Name": "Opted Out Owner", Phone: "(813) 555-0199", "DNC Status": "Clear", "Opted Out": true } },
+           [OID2]: { ...mailOwner, "Owner Name": "Opted Out Owner", Phone: "(813) 555-0199", "DNC Status": "Clear", "Opted Out": true },
+           recOWNER000000003: { ...mailOwner, "Owner Name": "No Mail Owner", "No Mail": true } },
     tblEKarT8JFwGYO5G: {},
   };
   const sent = [];
@@ -545,11 +548,11 @@ test("workflow: mail goes out, text waits 5 days after mail, opted-out owner get
     process.env.TEST_NOW = "2026-12-14T17:00:00Z"; // noon Eastern
     let r = await call("mail/run", { method: "POST" });
     const m = await r.json();
-    assert.equal(m.sent.length, 1, JSON.stringify(m));
-    assert.equal(sent.filter((s) => s.via === "lob").length, 1);
-    assert.equal(sent[0].body.to.name, "Ann Lee");
+    assert.equal(m.sent.length, 2, JSON.stringify(m));
+    assert.deepEqual(sent.filter((s) => s.via === "lob").map((s) => s.body.to.name).sort(), ["Ann Lee", "Opted Out Owner"]);
     assert.equal(db[O][OID]["Mail Step"], 1);
-    assert.equal(db[O][OID2]["Mail Step"], undefined);
+    assert.equal(db[O][OID2]["Mail Step"], 1); // opted out of calls, still mailed
+    assert.equal(db[O].recOWNER000000003["Mail Step"], undefined); // No Mail
 
     // Same day: too soon to text.
     r = await call(`texts/send/${OID}`, { method: "POST", body: { parcelId: PID } });

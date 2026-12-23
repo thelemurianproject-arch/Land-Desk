@@ -9,7 +9,7 @@ export async function mailMonthUsed(today = todayET()) {
 }
 
 export async function findDueMail(today = todayET()) {
-  const owners = await list(T.owners, { formula: `AND(NOT({Opted Out}), {Mailing Address}!='', OR({Mail Step}=BLANK(), {Mail Step}<3))` });
+  const owners = await list(T.owners, { formula: `AND(NOT({No Mail}), {Mailing Address}!='', OR({Mail Step}=BLANK(), {Mail Step}<3))` });
   const parcels = await list(T.parcels, { fields: ["Owner", "Status", "Last Call Outcome", "County", "State", "Acres", "APN / Parcel ID", "Parcel Label"] });
   const lead = new Map<string, any>();
   for (const p of parcels) {
