@@ -17,7 +17,10 @@ export type CountyResult = { county: string; vacant: number; eligible: number; c
 
 export async function runStateScan(onlyCounty?: string, batch?: number): Promise<{ results: CountyResult[]; minAcres: number; perCounty: number }> {
   // Load settings, existing leads and the county's parcels at the same time: each request must finish in 10 seconds.
-  const [pc, existing] = await Promise.all([loadPricing(), list(T.parcels, { fields: ["County", "APN / Parcel ID"], max: 20000 })]);
+  const [pc, existing, owners] = await Promise.all([loadPricing(), list(T.parcels, { fields: ["County", "APN / Parcel ID"], max: 20000 }), list(T.owners, { fields: ["Owner Name", "Mailing Address"], max: 20000 })]);
+  // One owner record per owner: the same name at the same mailing address is the same owner, however many tracts they hold.
+  const ownerKey = (name: unknown, mail: unknown) => `${String(name || "").toUpperCase().replace(/[^A-Z0-9]/g, "")}|${String(mail || "").toUpperCase().replace(/[^A-Z0-9]/g, "")}`;
+  const ownerIds = new Map(owners.map((o) => [ownerKey(o.fields["Owner Name"], o.fields["Mailing Address"]), o.id] as const));
   const { minAcres, perCounty: weekly } = scanSettings(pc.setRecs);
   // One request saves a batch (about 20 leads fit in the time limit); the app repeats requests to add more.
   const perCounty = batch != null ? Math.max(1, Math.min(25, Number(batch) || 20)) : weekly;
@@ -34,14 +37,17 @@ export async function runStateScan(onlyCounty?: string, batch?: number): Promise
       const { picks, eligible } = pickLeads(rows, c, seen, perCounty, today);
       r.eligible = eligible;
       if (!picks.length) continue;
-      const owners = await createMany(T.owners, picks.map((p) => p.owner!));
+      const keys = picks.map((p) => ownerKey(p.owner!["Owner Name"], p.owner!["Mailing Address"]));
+      const toMake = [...new Set(keys.filter((k) => !ownerIds.has(k)))];
+      const made = toMake.length ? await createMany(T.owners, toMake.map((k) => picks[keys.indexOf(k)].owner!)) : [];
+      made.forEach((o, i) => ownerIds.set(toMake[i], o.id));
       const parcels = picks.map((p, i) => {
-        const f: Record<string, any> = { ...p.parcel, Owner: [owners[i].id] };
+        const f: Record<string, any> = { ...p.parcel, Owner: [ownerIds.get(keys[i])!] };
         const est = priceLead(f, pc.rates, pc.settings, pc.buyers, pc.cfg);
         return est["Est. Market Value"] ? { ...f, ...est } : f;
       });
-      const made = await createMany(T.parcels, parcels);
-      r.created = made.length;
+      const saved = await createMany(T.parcels, parcels);
+      r.created = saved.length;
       r.examples = picks.slice(0, 3).map((p) => `${p.parcel.Acres} ac (${p.parcel["Lead Signals"].join(", ")})`);
     } catch (e: any) {
       r.error = /abort/i.test(e?.message || "") ? "The state parcel map was too slow; it will try again next run." : e?.message || "failed";

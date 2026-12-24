@@ -50,12 +50,15 @@ const mapReply = (u, init) => {
   const h = u.hostname; mapCalls.push(h);
   if (h === "services.nconemap.gov") {
     const where = u.searchParams.get("where");
+    if (where.includes("parno IN ('272000-19-1441'")) return { type: "FeatureCollection", features: [{ type: "Feature", properties: { parno: "272000-19-1441", gisacres: 31, improvval: 0 }, geometry: { type: "Polygon", coordinates: [[[SQ.w, SQ.s], [SQ.e, SQ.s], [SQ.e, SQ.n], [SQ.w, SQ.n], [SQ.w, SQ.s]]] } }] };
+    if (where.includes("altparno LIKE '030507%0043%'")) return { type: "FeatureCollection", features: [{ type: "Feature", properties: { altparno: "030507 0043 07", gisacres: 0.62, improvval: 0 }, geometry: { type: "Polygon", coordinates: [[[SQ.w, SQ.s], [SQ.e, SQ.s], [SQ.e, SQ.n], [SQ.w, SQ.s]]] } }] };
     if (where.includes("gisacres>=")) return { features: [
       { attributes: { parno: "0500-00-0001.000", altparno: "050000    0001", ownname: "SMITH JOHN", mailadd: "1 MAIN ST", mcity: "ATLANTA", mstate: "GA", mzip: "30301", gisacres: 88.4, improvval: 0, struct: "N", saledatetx: "19950301", parusedesc: "AGRICULTURAL" } },
       { attributes: { parno: "0500-00-0002.000", altparno: "050000    0002", ownname: "JONES MARY HEIRS", mailadd: "2 OAK RD", mcity: "DUNN", mstate: "NC", mzip: "28334", gisacres: 41, improvval: 0 } },
       { attributes: { parno: "0500-00-0003.000", altparno: "050000    0003", ownname: "LOCAL OWNER", mailadd: "3 PINE", mcity: "LILLINGTON", mstate: "NC", mzip: "27546", gisacres: 60, improvval: 0 } },
       { attributes: { parno: "0500-00-0004.000", altparno: "050000    0004", ownname: "FAR AWAY LLC", mailadd: "4 ELM", mcity: "MIAMI", mstate: null, mzip: "33101", gisacres: 30, improvval: 0 } },
-      { attributes: { parno: "0500-00-0005.000", altparno: "080654    0142", ownname: "ALREADY HAVE", mstate: "VA", mzip: "22201", gisacres: 53.5, improvval: 0 } } ], exceededTransferLimit: false };
+      { attributes: { parno: "0500-00-0005.000", altparno: "080654    0142", ownname: "ALREADY HAVE", mstate: "VA", mzip: "22201", gisacres: 53.5, improvval: 0 } },
+      { attributes: { parno: "0500-00-0006.000", altparno: "050000    0006", ownname: "SMITH JOHN", mailadd: "1 MAIN ST", mcity: "ATLANTA", mstate: "GA", mzip: "30301", gisacres: 22, improvval: 0 } } ], exceededTransferLimit: false };
     if (where.includes("cntyname='Harnett' AND altparno LIKE '080654%0142%'")) return { type: "FeatureCollection", features: [
       { type: "Feature", properties: { parno: "0664-07-6780.000", altparno: "080654    0142 02", gisacres: 58 }, geometry: { type: "Polygon", coordinates: [SQ_RING] } },
       { type: "Feature", properties: { parno: "0664-07-6780.000", altparno: "080654    0142", gisacres: 53.5, improvval: 85000, parusedesc: " RURAL HOME SITE -  SINGLE FAMILY RESIDENTIAL" }, geometry: { type: "Polygon", coordinates: [SQ_RING] } }] };
@@ -963,9 +966,12 @@ test("state records scan API: adds new leads once, priced, never duplicates", as
   const set = await (await call("statescan", { method: "POST", body: { minAcres: 20, perCounty: 10 } })).json();
   assert.equal(set.perCounty, 10);
   const r = await (await call("statescan", { method: "POST", body: { county: "Harnett" } })).json();
-  assert.equal(r.results[0].created, 3, JSON.stringify(r)); // GA owner, heirs, Miami ZIP; not the local owner or the one we already have
+  assert.equal(r.results[0].created, 4, JSON.stringify(r)); // GA owner's two tracts, heirs, Miami ZIP; not the local owner or the one we already have
   const made = Object.values(db.tbl95ljz29pzmCOYU).filter((p) => p["Source URL"]?.includes("nconemap"));
-  assert.equal(made.length, 3);
+  assert.equal(made.length, 4);
+  assert.equal(Object.values(db.tblG2XwXNuby6fU8W).filter((o) => o["Owner Name"] === "SMITH JOHN").length, 1, "one owner record for both of his tracts");
+  const smith = made.filter((p) => p.Notes?.includes("owner mails from out of state") && (p.Acres === 88.4 || p.Acres === 22));
+  assert.equal(new Set(smith.map((p) => p.Owner[0])).size, 1);
   const ga = made.find((p) => p.Acres === 88.4);
   assert.deepEqual(ga["Lead Signals"], ["Out-of-state owner", "Long-held (20+ yrs)"]);
   assert.ok(ga["Est. Market Value"] > 0 && ga["Target Offer"] > 0);
@@ -973,7 +979,10 @@ test("state records scan API: adds new leads once, priced, never duplicates", as
   assert.equal(Object.values(db.tblG2XwXNuby6fU8W).find((o) => o["Owner Name"] === "JONES MARY HEIRS")["Owner Type"], "Heirs / estate");
   const capped = await (await call("statescan", { method: "POST", body: { perCounty: 500 } })).json();
   assert.equal(capped.perCounty, 500); // the weekly number isn't capped; each request still saves at most 50
+  // The same owner (name + mailing address) is reused, never duplicated.
+  const ownersBefore = Object.keys(db.tblG2XwXNuby6fU8W).length;
   const again = await (await call("statescan", { method: "POST", body: { county: "Harnett", batch: 20 } })).json();
+  assert.equal(Object.keys(db.tblG2XwXNuby6fU8W).length, ownersBefore);
   assert.equal(again.results[0].created, 0);
   setUser({ id: "u1", email: "c@example.com", roles: ["caller"] });
   assert.equal((await call("statescan", { method: "POST", body: { county: "Harnett" } })).status, 403);
@@ -1002,4 +1011,25 @@ test("walk-away protects only your lowest fee; the opening offer leaves room for
   const a = pl(f, HR.map((r) => ({ ...r })), { offerPct: 50, fee: 15000, feeMin: 15000 }, [], DC);
   const b = pl(f, HR.map((r) => ({ ...r })), { offerPct: 50, fee: 15000, feeMin: 5000 }, [], DC);
   assert.equal(b["Max Offer"] - a["Max Offer"], 10000);
+});
+
+import { findParcel, parcelStep } from "../lib/landfacts.mts";
+import { needsFacts } from "../lib/factsrun.mts";
+test("land facts: Johnston PINs, wrong-parcel guard, and which leads get looked up again", async () => {
+  const j = await findParcel({ State: "NC", County: "Johnston", "APN / Parcel ID": "272000-19-1441", Acres: 31 });
+  assert.ok(j && j.rings.length, "Johnston's 6-digit PIN is searched as the state parcel number");
+  const w = await parcelStep({ State: "NC", County: "Harnett", "APN / Parcel ID": "030507 0043", Acres: 48.54 });
+  assert.equal(w.shape, null); assert.match(w.notes.join(" "), /0.62 acres .*may be a different parcel/);
+  const base = { State: "NC", "APN / Parcel ID": "1 2", Status: "New lead" };
+  assert.equal(needsFacts({ ...base }), true);
+  assert.equal(needsFacts({ ...base, "Facts Source": "Auto 2026-12-25: NC OneMap parcels, Census roads." }, "2026-12-26"), false);
+  assert.equal(needsFacts({ ...base, "Facts Source": "Auto 2026-12-25: NC OneMap parcels. Roads: fetch failed." }, "2026-12-25"), false); // once a day
+  assert.equal(needsFacts({ ...base, "Facts Source": "Auto 2026-12-25: NC OneMap parcels. Roads: fetch failed." }, "2026-12-26"), true);
+  assert.equal(needsFacts({ ...base, "Facts Source": "Auto 2026-12-24: NC OneMap parcels. No road found along the boundary." }, "2026-12-25"), true);
+  assert.equal(needsFacts({ ...base, "Facts Source": "Auto 2026-12-25: NC OneMap parcels. No road found along the boundary." }, "2026-12-26"), false);
+  assert.equal(needsFacts({ ...base, "APN / Parcel ID": "272000-19-1441", "Facts Source": "Auto 2026-12-24: nothing found. Couldn't find this parcel number on the state parcel map." }, "2026-12-25"), true);
+  assert.equal(needsFacts({ ...base, "Facts Source": "Auto 2026-12-24: nothing found. Couldn't find this parcel number on the state parcel map." }, "2026-12-25"), false);
+  assert.equal(needsFacts({ ...base, "Facts Source": "Auto 2026-12-24: NC OneMap parcels. State map shows 0.62 acres (your list says 48.54)." }, "2026-12-25"), true);
+  assert.equal(needsFacts({ ...base, "Facts Source": "Auto 2026-12-24: NC OneMap parcels. State map shows 53.5 acres (your list says 60)." }, "2026-12-25"), false);
+  assert.equal(needsFacts({ ...base, Status: "Dead / pass" }), false);
 });

@@ -910,7 +910,7 @@ async function runFacts(parcelIds, out) {
         FJ.done++; fjPaint();
       }
     };
-    await Promise.all([worker(), worker(), worker()]);
+    await Promise.all([worker(), worker()]); // two at a time, so the map servers and the scheduled lookups aren't swamped
     FJ.running = false; parcelsCache = null; fjPaint();
     toast(`Land facts found for ${FJ.found} ${FJ.found === 1 ? "lead" : "leads"}.`);
   }

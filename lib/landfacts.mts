@@ -117,17 +117,17 @@ export function frontageFeet(rings: Ring[], lines: Pt[][], near = 25): number {
 }
 
 // ---------- 1. parcel boundary
-export async function findParcel(p: Record<string, any>): Promise<{ rings: Ring[]; acres?: number; source: string; building?: boolean; use?: string; owner?: Record<string, any> } | null> {
+export async function findParcel(p: Record<string, any>): Promise<{ rings: Ring[]; acres?: number; source: string; building?: boolean; use?: string; owner?: Record<string, any>; mismatch?: boolean } | null> {
   const apns = apnVariants(p["APN / Parcel ID"]); const st = String(p.State || "").toUpperCase(); const county = String(p.County || "").replace(/\s+county$/i, "").trim();
   if (!apns.length) return null;
   const list = apns.map(sq).join(",");
   const title = county.toLowerCase().replace(/\b\w/g, (m) => m.toUpperCase());
   if (st === "NC") {
     // Keep the query light so the statewide server answers fast: one field, county first.
-    // A dashed PIN (0670-04-3021.000) is the state's parcel number; anything else is the county account
+    // A dashed PIN (0670-04-3021.000, or Johnston's 272000-19-1441) is the state's parcel number; anything else is the county account
     // number, which counties store with extra spaces (Harnett: "11067001  0051"), so match its digits loosely.
     const raw = String(p["APN / Parcel ID"]).trim();
-    const isPin = /^\d{4}-\d{2}-\d{4}/.test(raw);
+    const isPin = /^\d{4,6}-\d{2}-\d{4}/.test(raw); // Franklin 2911-43-1837, Johnston 272000-19-1441
     const tokens = raw.split(/[^0-9A-Za-z]+/).filter(Boolean);
     const match = isPin ? `parno IN (${list})` : `altparno LIKE ${sq(tokens.join("%") + "%")}`;
     const where = `${county ? `cntyname=${sq(title)} AND ` : ""}${match}`;
@@ -140,6 +140,9 @@ export async function findParcel(p: Record<string, any>): Promise<{ rings: Ring[
     const gap = (f: any) => Math.abs((Number(f.properties?.gisacres) || 0) - want);
     const f = feats.slice().sort((a: any, b: any) => Number(exact(b)) - Number(exact(a)) || gap(a) - gap(b))[0];
     const pr = f.properties || {};
+    // Not the exact number and less than half (or over twice) the acreage: probably a different parcel, so don't use it.
+    const ga = Number(pr.gisacres) || 0;
+    if (!isPin && !exact(f) && want > 0 && ga > 0 && (ga / want < 0.5 || ga / want > 2)) return { rings: [], acres: ga, source: "NC OneMap parcels", mismatch: true };
     const building = String(pr.struct || "").toUpperCase() === "Y" || Number(pr.improvval) > 0;
     return { rings: ringsFromGeoJSON(f.geometry), acres: Number(pr.gisacres) || undefined, source: "NC OneMap parcels", building, use: String(pr.parusedesc || "").replace(/\s+/g, " ").trim(), owner: pr };
   }
@@ -219,7 +222,8 @@ async function arcFeatures(base: string, layer: number, env: string, fields: str
 export async function censusRoads(rings: Ring[]): Promise<Road[]> {
   const env = envelope(rings, 0.0007); // ~70 m
   const got = await Promise.allSettled([2, 6, 8].map((l) => arcFeatures(SOURCES.roads, l, env, "MTFCC")));
-  if (got.every((g) => g.status === "rejected")) throw (got[0] as PromiseRejectedResult).reason;
+  // Local roads (layer 8) hold almost every rural road. Without them we can't tell frontage, so don't guess "landlocked".
+  if (got[2].status === "rejected") throw got[2].reason;
   return got.flatMap((g) => (g.status === "fulfilled" ? g.value : [])).flatMap((f) => f.lines.map((line) => ({ mtfcc: String(f.a.MTFCC || ""), line })));
 }
 // surface: OpenStreetMap road lines tagged paved / unpaved, when that answered.
@@ -271,6 +275,10 @@ export async function parcelStep(p: Record<string, any>): Promise<ParcelResult> 
   const notes: string[] = [];
   let parcel: Awaited<ReturnType<typeof findParcel>> = null;
   try { parcel = await findParcel(p); } catch (e: any) { notes.push(`The state parcel map didn't answer (${/abort/i.test(e?.message || "") ? "too slow" : e?.message || "no answer"}); try again later.`); return { fields: {}, shape: null, notes }; }
+  if (parcel?.mismatch) {
+    notes.push(`The closest parcel with this number is ${parcel.acres} acres (your list says ${p.Acres}), so it may be a different parcel: check the parcel number.`);
+    return { fields: {}, shape: null, notes };
+  }
   if (!parcel || !parcel.rings.length) {
     notes.push(["NC", "FL"].includes(String(p.State || "").toUpperCase()) ? "Couldn't find this parcel number on the state parcel map." : "Automatic lookups cover NC and FL parcels.");
     return { fields: {}, shape: null, notes };
@@ -296,8 +304,10 @@ export async function landStep(shape: Shape): Promise<LookupResult> {
   const notes = [...(shape.notes || [])], found = [shape.source];
   const rings = shape.rings, c = centroid(rings);
   const fields: Record<string, any> = {};
-  const pts = samplePoints(rings, 60), coverPts = samplePoints(rings, 9);
-  const [fl, lc, rd, wt, os] = await Promise.allSettled([floodShare(rings, pts), landCover(coverPts), censusRoads(rings), usgsWater(rings), osmExtras(rings, c)]);
+  const pts = samplePoints(rings, 60), coverPts = samplePoints(rings, 6);
+  // Hard budget: whatever hasn't answered in 9 seconds counts as "too slow" and is retried another day.
+  const budget = <T,>(pr: Promise<T>) => { let t: any; return Promise.race([pr, new Promise<T>((_, no) => { t = setTimeout(() => no(new Error("too slow")), 9000); })]).finally(() => clearTimeout(t)); };
+  const [fl, lc, rd, wt, os] = await Promise.allSettled([floodShare(rings, pts), landCover(coverPts), censusRoads(rings), usgsWater(rings), osmExtras(rings, c)].map(budget));
   let wet = 0;
   if (fl.status === "fulfilled") { found.push("FEMA flood map"); wet = fl.value.pct; fields["Flood Zone"] = fl.value.pct >= 25; } else notes.push(`Flood map: ${fl.reason?.message || "no answer"}`);
   if (lc.status === "fulfilled" && lc.value.classes.length) {

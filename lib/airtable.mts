@@ -39,8 +39,10 @@ async function call(path: string, init: RequestInit = {}): Promise<any> {
   const { token, base } = env();
   for (let attempt = 0; attempt < 3; attempt++) {
     await throttle();
+    // Never wait more than 8 seconds on Airtable: a stuck request would hold the whole page.
+    const ctl = new AbortController(); const timer = setTimeout(() => ctl.abort(), 8000);
     const res = await fetch(`https://api.airtable.com/v0/${base}/${path}`, {
-      ...init,
+      ...init, signal: ctl.signal,
       headers: {
         Authorization: `Bearer ${token}`,
         "Content-Type": "application/json",
@@ -48,10 +50,12 @@ async function call(path: string, init: RequestInit = {}): Promise<any> {
       },
     });
     if (res.status === 429) {
-      await new Promise((r) => setTimeout(r, 1100));
+      clearTimeout(timer);
+      if (attempt === 2) throw new Error("Airtable is busy right now; try again in a minute");
+      await new Promise((r) => setTimeout(r, 1100 * (attempt + 1)));
       continue;
     }
-    const body = await res.json().catch(() => ({}));
+    const body = await res.json().catch(() => ({})).finally(() => clearTimeout(timer));
     if (!res.ok) {
       const msg = body?.error?.message || body?.error?.type || res.statusText;
       throw new Error(`Airtable ${res.status}: ${msg}`);
