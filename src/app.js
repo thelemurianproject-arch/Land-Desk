@@ -443,6 +443,8 @@ function leadCard(r) {
 async function leadsView() {
   const want = new URLSearchParams(location.hash.split("?")[1] || "").get("f");
   if (want && LEAD_FILTERS.some(([k]) => k === want)) leadsState.f = want;
+  const wantQ = new URLSearchParams(location.hash.split("?")[1] || "").get("q");
+  if (wantQ != null) { leadsState.q = wantQ; leadsState.f = "all"; }
   mount(shell("Leads", loading()));
   let recs; try { recs = await loadParcels(true); } catch (e) { return mount(shell("Leads", errorBox(e))); }
   const search = h("input", { type: "search", placeholder: "Search owner, county or parcel ID", value: leadsState.q });
@@ -1623,9 +1625,37 @@ function findLeadsView() {
     h("p", { class: "muted small mid" }, h("a", { href: "#/sources" }, "County scans: this week's notices and hand pulls ›"))));
 }
 
+// "What the scan found", one card per county: new leads, where they came from, what each source did, and the scan's notes.
+const SCAN_AREAS = [["Harnett", "NC"], ["Johnston", "NC"], ["Franklin", "NC"], ["Pasco", "FL"], ["Polk", "FL"]];
+const countyOf = (text) => SCAN_AREAS.filter(([c]) => new RegExp(`\\b${c}\\b`, "i").test(String(text || ""))).map(([c]) => c);
+function scanByCounty(scan, parcels, src, tasks) {
+  const since = scan.fields["Run Date"] || "";
+  const sentences = String(scan.fields.Summary || "").split(/(?<=[.!?])\s+(?=[A-Z0-9])/).filter(Boolean);
+  const isRecords = (f) => /nconemap|swfwmd/i.test(String(f["Source URL"] || ""));
+  return h("div", { class: "countycards" }, SCAN_AREAS.map(([c, st]) => {
+    const mine = parcels.filter((r) => String(r.fields.County || "").toLowerCase() === c.toLowerCase() && String(r.fields["Date Found"] || "") >= since);
+    const fromRecords = mine.filter((r) => isRecords(r.fields)).length, fromNotices = mine.length - fromRecords;
+    const top = mine.slice().sort((a, b) => (Number(b.fields.Acres) || 0) - (Number(a.fields.Acres) || 0)).slice(0, 3);
+    const notes = sentences.filter((x) => countyOf(x).includes(c));
+    const srcs = src.filter((x) => countyOf(x.fields.County).includes(c));
+    const pulls = tasks.filter((t) => countyOf(t.title + " " + t.steps.join(" ")).includes(c)).length;
+    const badge = (r) => r === "Pulled automatically" ? ["green", "Done"] : r === "Handled by the app" ? ["green", "App"] : /manual/i.test(r || "") ? ["gold", "By hand"] : r === "Partial" ? ["gold", "Partly"] : ["grey", r === "Not due this week" ? "Not due" : (r || "—")];
+    return h("details", { class: "card countycard", open: mine.length || notes.length ? true : null },
+      h("summary", {}, h("b", {}, `${c}, ${st}`),
+        h("span", { class: "cc-count" + (mine.length ? " has" : "") }, mine.length ? `${fmtNum(mine.length)} new` : "No new leads"),
+        pulls ? h("span", { class: "badge gold" }, `${pulls} by hand`) : null),
+      mine.length ? h("p", { class: "small" }, [fromRecords && `${fmtNum(fromRecords)} from county tax records (out-of-state or heir owners)`, fromNotices && `${fmtNum(fromNotices)} from notices and lists`].filter(Boolean).join(" · ") + ".") : null,
+      top.length ? h("div", { class: "cc-top" }, top.map((r) => h("a", { class: "cc-lead", href: `#/lead/${r.id}` },
+        h("span", {}, r.fields["Parcel Label"] || r.fields["APN / Parcel ID"] || "Lead"), h("b", {}, r.fields.Acres ? `${fmtNum(r.fields.Acres, r.fields.Acres < 10 ? 1 : 0)} ac` : "")))) : null,
+      mine.length > 3 ? h("a", { class: "small", href: `#/leads?q=${encodeURIComponent(c)}` }, `See all ${fmtNum(mine.length)} ›`) : null,
+      notes.length ? h("ul", { class: "cc-notes small" }, notes.map((x) => h("li", {}, x))) : null,
+      srcs.length ? h("div", { class: "cc-srcs" }, srcs.map((x) => { const [cls, label] = badge(x.fields["Last Scan Result"]); return h("div", { class: "cc-src" }, h("span", {}, x.fields["Source Name"]), h("span", { class: `badge ${cls}` }, label)); })) : null);
+  }));
+}
+
 async function sourcesView() {
   mount(shell("", loading()));
-  let src, log; try { [src, log] = await Promise.all([api("sources").then((d) => d.records), api("scanlog").then((d) => d.records)]); }
+  let src, log, parcels; try { [src, log, parcels] = await Promise.all([api("sources").then((d) => d.records), api("scanlog").then((d) => d.records), loadParcels().catch(() => [])]); }
   catch (e) { return mount(shell("County scans", errorBox(e))); }
   const scan = log[0];
   const back = h("a", { class: "back", href: "#/more" }, "‹ More");
@@ -1650,6 +1680,7 @@ async function sourcesView() {
     const urgent = /first|time/i.test(t.group);
     const card = h("div", { class: "card task" + (done.has(i) || weekDone ? " ticked" : "") },
       h("div", { class: "taskhead" }, h("label", { class: "tick" }, box, h("b", {}, t.title)), urgent ? h("span", { class: "badge gold" }, "Do first") : /optional/i.test(t.group) ? h("span", { class: "badge grey" }, "Optional") : null),
+      countyOf(t.title + " " + t.steps.join(" ")).length ? h("div", { class: "taskcounties" }, countyOf(t.title + " " + t.steps.join(" ")).map((c) => h("span", { class: "badge grey" }, c))) : null,
       t.steps.length ? h("ol", { class: "tsteps" }, t.steps.map((x) => h("li", {}, linkify(x)))) : null,
       t.body ? h("p", { class: "small" }, linkify(t.body)) : null);
     return card;
@@ -1663,7 +1694,8 @@ async function sourcesView() {
     h("div", { class: "pagehead" }, h("h1", {}, "County scans")),
     h("a", { class: "btn primary wide", href: "#/findleads" }, "Find new leads from county records"),
     h("p", { class: "muted" }, `Scan from ${when}. ${F["New Leads Added"] ?? 0} new ${F["New Leads Added"] === 1 ? "lead" : "leads"} added for you.`),
-    F.Summary ? h("details", { class: "notesfold" }, h("summary", {}, "What the scan found"), h("p", {}, F.Summary)) : null,
+    h("h2", { class: "section" }, "What the scan found, by county"),
+    scanByCounty(scan, parcels, src, tasks),
     h("h2", { class: "section" }, tasks.length ? `To pull by hand (${tasks.length})` : "Nothing to pull by hand"),
     h("p", { class: "muted small" }, tasks.length ? "Some county sites block automatic searches. Follow the steps, then send the screenshots or files to Claude in your Community Land Trust project." : ""),
     h("div", { class: "tasks" }, tasks.map(taskCard)),

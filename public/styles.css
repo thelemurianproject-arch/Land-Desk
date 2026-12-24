@@ -464,3 +464,21 @@ details.login > summary .lc3 { font-weight: 400; }
 .buyerrow.static .bb { display: block; }
 .buyerrow.static > summary { cursor: default; }
 .buyerrow .bh { color: var(--muted); font-size: .9rem; white-space: nowrap; }
+
+/* ---------- County scans: one card per county */
+.countycard > summary { display: flex; align-items: center; gap: .6rem; cursor: pointer; list-style: none; }
+.countycard > summary::-webkit-details-marker { display: none; }
+.countycard > summary b { flex: 1; font-size: 1.05rem; }
+.countycard .cc-count { color: var(--muted); font-size: .9rem; }
+.countycard .cc-count.has { color: var(--forest); font-weight: 700; }
+.countycard[open] > summary { margin-bottom: .5rem; }
+.cc-top { border-top: 1px solid var(--line); margin: .4rem 0; }
+.cc-lead { display: flex; justify-content: space-between; gap: .75rem; padding: .5rem 0; border-bottom: 1px solid var(--line); color: inherit; text-decoration: none; }
+.cc-lead span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cc-notes { margin: .5rem 0; padding-left: 1.1rem; color: var(--muted); }
+.cc-srcs { margin-top: .5rem; display: grid; gap: .35rem; }
+.cc-src { display: flex; justify-content: space-between; align-items: center; gap: .75rem; font-size: .88rem; }
+.taskhead .badge.grey { margin-left: .25rem; }
+.taskcounties { display: flex; gap: .35rem; flex-wrap: wrap; margin: .35rem 0 0 2.4rem; }
+.taskhead { min-width: 0; }
+.taskhead .tick { min-width: 0; }
