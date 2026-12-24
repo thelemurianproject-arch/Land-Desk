@@ -3,6 +3,9 @@
 // Safety: a group is only merged when the records don't disagree about anything a person did
 // (different phone numbers, contact history, Do Not Call results or an opt-out). Those groups are left for you.
 import { T, list, update, updateMany, removeMany, type Rec } from "./airtable.mts";
+import { OWNER_EDITABLE } from "./policy.mts";
+// Only fields a person can edit are copied between records (never formulas, lookups or links).
+const COPYABLE = new Set<string>([...OWNER_EDITABLE, "Skip Trace Status", "Skip Trace Date"]);
 
 export const ownerKey = (name: unknown, mail: unknown) => {
   const n = String(name || "").toUpperCase().replace(/[^A-Z0-9]/g, "");
@@ -31,22 +34,23 @@ export function planMerges(owners: Rec[]): { plans: MergePlan[]; skipped: { name
     const sorted = g.slice().sort((a, b) => progress(b) - progress(a) || String(a.createdTime || "").localeCompare(String(b.createdTime || "")));
     const keep = sorted[0], drop = sorted.slice(1), fill: Record<string, unknown> = {};
     // Keep anything useful the repeats have that the kept record doesn't.
-    for (const r of drop) for (const [k, v] of Object.entries(r.fields)) if (!blank(v) && isDefault(k, keep.fields[k]) && isDefault(k, fill[k]) && !isDefault(k, v)) fill[k] = v;
+    for (const r of drop) for (const [k, v] of Object.entries(r.fields)) if (COPYABLE.has(k) && !blank(v) && isDefault(k, keep.fields[k]) && isDefault(k, fill[k]) && !isDefault(k, v)) fill[k] = v;
     plans.push({ keep, drop, fill });
   }
   return { plans, skipped };
 }
 
-// Moves every tract onto the kept owner, then deletes the repeats.
+// Moves every tract (and outreach log entry) onto the kept owner, then deletes the repeats.
 export async function mergeOwners(): Promise<{ merged: number; removed: number; skipped: { name: string; why: string }[] }> {
-  const [owners, parcels] = await Promise.all([list(T.owners, { max: 20000 }), list(T.parcels, { fields: ["Owner"], max: 20000 })]);
+  const [owners, parcels, outreach] = await Promise.all([list(T.owners, { max: 20000 }), list(T.parcels, { fields: ["Owner"], max: 20000 }), list(T.outreach, { fields: ["Owner"], max: 20000 }).catch(() => [] as Rec[])]);
   const { plans, skipped } = planMerges(owners);
   if (!plans.length) return { merged: 0, removed: 0, skipped };
   const to = new Map<string, string>();
   plans.forEach((p) => p.drop.forEach((d) => to.set(d.id, p.keep.id)));
-  const moves = parcels.filter((p) => (p.fields.Owner || []).some((id: string) => to.has(id)))
+  const relink = (rows: Rec[]) => rows.filter((p) => (p.fields.Owner || []).some((id: string) => to.has(id)))
     .map((p) => ({ id: p.id, fields: { Owner: [...new Set((p.fields.Owner as string[]).map((id) => to.get(id) || id))] } }));
-  await updateMany(T.parcels, moves);
+  await updateMany(T.parcels, relink(parcels));
+  await updateMany(T.outreach, relink(outreach));
   for (const p of plans) if (Object.keys(p.fill).length) await update(T.owners, p.keep.id, p.fill);
   const ids = plans.flatMap((p) => p.drop.map((d) => d.id));
   await removeMany(T.owners, ids);
