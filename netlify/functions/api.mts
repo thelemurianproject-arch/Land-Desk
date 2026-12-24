@@ -6,7 +6,7 @@ import { T, list, get, update, create, createMany, updateMany, remove, q, Config
 import { estimate, needsPricing, SET_BY_YOU, DEFAULTS, type Rate, type Settings } from "../../lib/pricing.mts";
 import { priceLead } from "../../lib/leadprice.mts";
 import { mergeConfig, valueBuyers, factsFrom } from "../../lib/valuation.mts";
-import { lookupFacts, FACT_FIELDS, setByYou, sourceText } from "../../lib/landfacts.mts";
+import { parcelStep, landStep, FACT_FIELDS, setByYou, sourceText } from "../../lib/landfacts.mts";
 import {
   SkipConfigError, SkipApiError, skipConfigured, monthlyLimit, MAX_CREDITS_PER_LEAD,
   lookup, dncCheck, digits as digitsOf, buildQuery, pickPerson, candidates, decide, otherPhonesText, type Query,
@@ -565,25 +565,36 @@ export default async (req: Request, context: Context) => {
     // ===== Land facts: automatic lookups from public maps =====
     if (resource === "facts" && id === "candidates" && method === "GET") {
       const recs = await list(T.parcels, { fields: ["Status", "APN / Parcel ID", "State", "Facts Source"] });
-      const ids = recs.filter((r) => !CLOSED_STAGES.includes(r.fields.Status) && r.fields["APN / Parcel ID"] && ["NC", "FL"].includes(String(r.fields.State || "").toUpperCase()) && !/^Auto /m.test(String(r.fields["Facts Source"] || ""))).map((r) => r.id);
+      const ids = recs.filter((r) => !CLOSED_STAGES.includes(r.fields.Status) && r.fields["APN / Parcel ID"] && ["NC", "FL"].includes(String(r.fields.State || "").toUpperCase()) && (!/^Auto /m.test(String(r.fields["Facts Source"] || "")) || /^Auto [^\n]*(nothing found|didn't answer)/m.test(String(r.fields["Facts Source"] || "")))).map((r) => r.id);
       return json({ parcelIds: ids });
     }
+    // Two steps, each its own call to stay inside the 10-second limit: ?step=parcel (default), then ?step=land.
     if (resource === "facts" && id && id !== "candidates" && method === "POST") {
+      const step = new URL(req.url).searchParams.get("step") || "parcel";
       let rec = await get(T.parcels, id);
-      const r = await lookupFacts(rec.fields);
       const mine = setByYou(rec.fields["Facts Source"]);
-      const fields: Record<string, any> = {};
-      for (const [k, v] of Object.entries(r.fields)) if (!mine.includes(k)) fields[k] = v;
       const today = new Date().toISOString().slice(0, 10);
-      const auto = r.found.length ? `Auto ${today}: ${r.found.join(", ")}${r.notes.length ? ". " + r.notes.join(" ") : ""}` : `Auto ${today}: nothing found. ${r.notes.join(" ")}`;
-      fields["Facts Source"] = sourceText(auto, mine);
-      rec = await update(T.parcels, id, fields);
+      const keep = (o: Record<string, any>) => Object.fromEntries(Object.entries(o).filter(([k]) => !mine.includes(k)));
+      if (step === "parcel") {
+        const r = await parcelStep(rec.fields);
+        if (!r.shape) {
+          rec = await update(T.parcels, id, { "Facts Source": sourceText(`Auto ${today}: nothing found. ${r.notes.join(" ")}`, mine) });
+          return json({ record: rec, found: [], notes: r.notes, next: null });
+        }
+        rec = await update(T.parcels, id, { ...keep(r.fields), "Parcel Shape": JSON.stringify(r.shape) });
+        return json({ record: rec, found: [r.shape.source], notes: r.notes, next: "land" });
+      }
+      let shape: any = null; try { shape = JSON.parse(rec.fields["Parcel Shape"] || "null"); } catch { shape = null; }
+      if (!shape?.rings?.length) throw new HttpError(400, "Find the parcel first");
+      const r = await landStep(shape);
+      const auto = `Auto ${today}: ${r.found.join(", ")}${r.notes.length ? ". " + r.notes.join(" ") : ""}`;
+      rec = await update(T.parcels, id, { ...keep(r.fields), "Facts Source": sourceText(auto, mine) });
       if (!CLOSED_STAGES.includes(rec.fields.Status)) {
         const pc = await loadPricing();
         const d = changed(rec.fields, priceLead(rec.fields, pc.rates, pc.settings, pc.buyers, pc.cfg));
         if (Object.keys(d).length) rec = await update(T.parcels, id, d);
       }
-      return json({ record: rec, found: r.found, notes: r.notes });
+      return json({ record: rec, found: r.found, notes: r.notes, next: null });
     }
 
     if (resource === "buyers" && !id && method === "GET") {

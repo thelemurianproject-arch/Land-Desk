@@ -50,10 +50,10 @@ const mapReply = (u, init) => {
   const h = u.hostname; mapCalls.push(h);
   if (h === "services.nconemap.gov") {
     const where = u.searchParams.get("where");
-    if (where.includes("altparno LIKE '080654%0142%'")) return { type: "FeatureCollection", features: [
+    if (where.includes("cntyname='Harnett' AND altparno LIKE '080654%0142%'")) return { type: "FeatureCollection", features: [
       { type: "Feature", properties: { parno: "0664-07-6780.000", altparno: "080654    0142 02", gisacres: 2.1 }, geometry: { type: "Polygon", coordinates: [SQ_RING] } },
       { type: "Feature", properties: { parno: "0664-07-6780.000", altparno: "080654    0142", gisacres: 53.5, improvval: 85000, parusedesc: " RURAL HOME SITE -  SINGLE FAMILY RESIDENTIAL" }, geometry: { type: "Polygon", coordinates: [SQ_RING] } }] };
-    return where.includes("'9-1'") ? { type: "FeatureCollection", features: [{ type: "Feature", properties: { parno: "9-1", gisacres: 40.2 }, geometry: { type: "Polygon", coordinates: [SQ_RING] } }] } : { type: "FeatureCollection", features: [] };
+    return where.includes("altparno LIKE '9%1%'") ? { type: "FeatureCollection", features: [{ type: "Feature", properties: { parno: "9-1", gisacres: 40.2 }, geometry: { type: "Polygon", coordinates: [SQ_RING] } }] } : { type: "FeatureCollection", features: [] };
   }
   if (h === "hazards.fema.gov") { // flood zone covers the north quarter
     const fs = SQ.n - (SQ.n - SQ.s) * 0.35;
@@ -804,6 +804,7 @@ const HR = [
   { County: "Harnett", State: "NC", "Min Acres": 100, "Max Acres": null, "Price per Acre": 5000 },
 ];
 const lead = { County: "Harnett", State: "NC", Acres: 40 };
+const lookup = async (pid) => { const a = await (await call(`facts/${pid}`, { method: "POST" })).json(); return a.next === "land" ? (await call(`facts/${pid}?step=land`, { method: "POST" })).json() : a; };
 const by = (vals, k) => vals.find((v) => v.key === k);
 test("buyer types: a 40-acre tract on a paved road is a lot-splitter deal", () => {
   const v = valueBuyers(lead, { access: "Paved road", frontage: 600, cover: "Mixed", wetPct: 0 }, HR, DEFAULT_CONFIG);
@@ -863,7 +864,7 @@ test("land facts API: looks up a parcel, keeps your edits, and reprices from the
   const cand = await (await call("facts/candidates")).json();
   assert.ok(cand.parcelIds.includes(PID));
   mapCalls = [];
-  const r = await (await call(`facts/${PID}`, { method: "POST" })).json();
+  const r = await lookup(PID);
   const f = db.tbl95ljz29pzmCOYU[PID];
   assert.ok(["services.nconemap.gov", "hazards.fema.gov", "www.mrlc.gov", "overpass-api.de"].every((h) => mapCalls.includes(h)), mapCalls.join(","));
   assert.equal(f.Access, "Paved road"); assert.ok(f["Road Frontage (ft)"] > 1100, String(f["Road Frontage (ft)"]));
@@ -878,14 +879,14 @@ test("land facts API: looks up a parcel, keeps your edits, and reprices from the
   await call(`parcels/${PID}`, { method: "PATCH", body: { Access: "Landlocked" } });
   assert.match(db.tbl95ljz29pzmCOYU[PID]["Facts Source"], /Set by you: Access/);
   assert.notEqual(db.tbl95ljz29pzmCOYU[PID]["Best Buyer"], "Lot splitter");
-  await call(`facts/${PID}`, { method: "POST" });
+  await lookup(PID);
   assert.equal(db.tbl95ljz29pzmCOYU[PID].Access, "Landlocked");
   assert.match(db.tbl95ljz29pzmCOYU[PID]["Facts Source"], /Set by you: Access/);
   assert.ok(!(await (await call("facts/candidates")).json()).parcelIds.includes(PID));
   // Harnett-style number: matched loosely, closest acreage wins, buildings and acreage gaps flagged
   const P3 = "recFACTS000000003";
   db.tbl95ljz29pzmCOYU[P3] = { "APN / Parcel ID": "080654 0142", County: "Harnett", State: "NC", Acres: 60, Status: "New lead" };
-  const r3 = await (await call(`facts/${P3}`, { method: "POST" })).json();
+  const r3 = await lookup(P3);
   assert.ok(r3.found.includes("NC OneMap parcels"), JSON.stringify(r3));
   assert.match(r3.notes.join(" "), /53.5 acres \(your list says 60\)/);
   assert.match(r3.notes.join(" "), /building on this parcel \(rural home site/);
@@ -893,7 +894,7 @@ test("land facts API: looks up a parcel, keeps your edits, and reprices from the
   // a parcel number the state map doesn't know
   const P2 = "recFACTS000000002";
   db.tbl95ljz29pzmCOYU[P2] = { "APN / Parcel ID": "nope", County: "Harnett", State: "NC", Acres: 20, Status: "New lead" };
-  const r2 = await (await call(`facts/${P2}`, { method: "POST" })).json();
+  const r2 = await lookup(P2);
   assert.match(r2.notes.join(" "), /Couldn't find this parcel/);
   // buyer model settings save and callers can't reach any of it
   assert.equal((await call("pricing/model", { method: "POST", body: { roomForError: 15 } })).status, 200);

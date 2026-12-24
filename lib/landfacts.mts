@@ -116,12 +116,17 @@ export async function findParcel(p: Record<string, any>): Promise<{ rings: Ring[
   const apns = apnVariants(p["APN / Parcel ID"]); const st = String(p.State || "").toUpperCase(); const county = String(p.County || "").replace(/\s+county$/i, "").trim();
   if (!apns.length) return null;
   const list = apns.map(sq).join(",");
+  const title = county.toLowerCase().replace(/\b\w/g, (m) => m.toUpperCase());
   if (st === "NC") {
-    // Counties format numbers differently (Harnett stores "080654    0142 01"), so also match the digits loosely.
-    const tokens = String(p["APN / Parcel ID"]).trim().split(/[^0-9A-Za-z]+/).filter(Boolean);
-    const like = tokens.length ? ` OR altparno LIKE ${sq(tokens.join("%") + "%")} OR parno LIKE ${sq(tokens.join("%") + "%")}` : "";
-    const where = `(parno IN (${list}) OR altparno IN (${list}) OR nparno IN (${list})${like})${county ? ` AND UPPER(cntyname)=${sq(county.toUpperCase())}` : ""}`;
-    const j = await getJSON(`${SOURCES.ncParcels}?${qs({ where, outFields: "parno,altparno,gisacres,improvval,struct,parusedesc", returnGeometry: true, outSR: 4326, resultRecordCount: 10, f: "geojson" })}`, {}, 3500);
+    // Keep the query light so the statewide server answers fast: one field, county first.
+    // A dashed PIN (0670-04-3021.000) is the state's parcel number; anything else is the county account
+    // number, which counties store with extra spaces (Harnett: "11067001  0051"), so match its digits loosely.
+    const raw = String(p["APN / Parcel ID"]).trim();
+    const isPin = /^\d{4}-\d{2}-\d{4}/.test(raw);
+    const tokens = raw.split(/[^0-9A-Za-z]+/).filter(Boolean);
+    const match = isPin ? `parno IN (${list})` : `altparno LIKE ${sq(tokens.join("%") + "%")}`;
+    const where = `${county ? `cntyname=${sq(title)} AND ` : ""}${match}`;
+    const j = await getJSON(`${SOURCES.ncParcels}?${qs({ where, outFields: "parno,altparno,gisacres,improvval,struct,parusedesc", returnGeometry: true, outSR: 4326, resultRecordCount: 10, f: "geojson" })}`, {}, 8500);
     const feats = j?.features || []; if (!feats.length) return null;
     const want = Number(p.Acres) || 0;
     const f = feats.slice().sort((a: any, b: any) => Math.abs((Number(a.properties?.gisacres) || 0) - want) - Math.abs((Number(b.properties?.gisacres) || 0) - want))[0];
@@ -131,8 +136,8 @@ export async function findParcel(p: Record<string, any>): Promise<{ rings: Ring[
   }
   if (st === "FL") {
     const co = flCountyNo(county);
-    const where = `(PARCEL_ID IN (${list}) OR PARCELNO IN (${list}))${co ? ` AND CO_NO=${co}` : ""}`;
-    const j = await getJSON(`${SOURCES.flParcels}?${qs({ where, outFields: "PARCEL_ID", returnGeometry: true, outSR: 4326, f: "geojson" })}`, {}, 3500);
+    const where = `${co ? `CO_NO=${co} AND ` : ""}PARCEL_ID IN (${list})`;
+    const j = await getJSON(`${SOURCES.flParcels}?${qs({ where, outFields: "PARCEL_ID", returnGeometry: true, outSR: 4326, f: "geojson" })}`, {}, 8500);
     const f = j?.features?.[0]; if (!f) return null;
     return { rings: ringsFromGeoJSON(f.geometry), source: "Florida DOR parcels" };
   }
@@ -142,7 +147,7 @@ export async function findParcel(p: Record<string, any>): Promise<{ rings: Ring[
 // ---------- 2. flood zone (share of the parcel in FEMA's 100-year flood zone)
 export async function floodShare(rings: Ring[], pts: Pt[]): Promise<{ pct: number; zones: string[] }> {
   const b = bbox(rings);
-  const j = await getJSON(`${SOURCES.fema}?${qs({ geometry: `${b.w},${b.s},${b.e},${b.n}`, geometryType: "esriGeometryEnvelope", inSR: 4326, spatialRel: "esriSpatialRelIntersects", outFields: "FLD_ZONE,SFHA_TF", returnGeometry: true, outSR: 4326, maxAllowableOffset: 0.00003, f: "geojson" })}`, {}, 5500);
+  const j = await getJSON(`${SOURCES.fema}?${qs({ geometry: `${b.w},${b.s},${b.e},${b.n}`, geometryType: "esriGeometryEnvelope", inSR: 4326, spatialRel: "esriSpatialRelIntersects", outFields: "FLD_ZONE,SFHA_TF", returnGeometry: true, outSR: 4326, maxAllowableOffset: 0.00003, f: "geojson" })}`, {}, 8000);
   const sfha = (j?.features || []).filter((f: any) => f.properties?.SFHA_TF === "T" || /^(A|V)/.test(String(f.properties?.FLD_ZONE || "")));
   const zones = [...new Set<string>((j?.features || []).map((f: any) => String(f.properties?.FLD_ZONE || "")).filter(Boolean))];
   const polys = sfha.flatMap((f: any) => ringsFromGeoJSON(f.geometry));
@@ -161,12 +166,12 @@ export function nlcdCode(attrs: Record<string, any>): number | null {
 export async function landCover(pts: Pt[]): Promise<{ classes: number[] }> {
   const mrlc = async ([x, y]: Pt) => {
     const e = 0.0002;
-    const j = await getJSON(`${SOURCES.nlcd}?${qs({ SERVICE: "WMS", VERSION: "1.1.1", REQUEST: "GetFeatureInfo", LAYERS: "NLCD_2021_Land_Cover_L48", QUERY_LAYERS: "NLCD_2021_Land_Cover_L48", SRS: "EPSG:4326", BBOX: `${x - e},${y - e},${x + e},${y + e}`, WIDTH: 3, HEIGHT: 3, X: 1, Y: 1, INFO_FORMAT: "application/json" })}`, {}, 5000);
+    const j = await getJSON(`${SOURCES.nlcd}?${qs({ SERVICE: "WMS", VERSION: "1.1.1", REQUEST: "GetFeatureInfo", LAYERS: "NLCD_2021_Land_Cover_L48", QUERY_LAYERS: "NLCD_2021_Land_Cover_L48", SRS: "EPSG:4326", BBOX: `${x - e},${y - e},${x + e},${y + e}`, WIDTH: 3, HEIGHT: 3, X: 1, Y: 1, INFO_FORMAT: "application/json" })}`, {}, 7000);
     return nlcdCode(j?.features?.[0]?.properties || {});
   };
   const usda = async ([x, y]: Pt) => {
     const e = 0.001;
-    const j = await getJSON(`${SOURCES.nlcdBackup}?${qs({ geometry: `${x},${y}`, geometryType: "esriGeometryPoint", sr: 4326, layers: "all", tolerance: 0, mapExtent: `${x - e},${y - e},${x + e},${y + e}`, imageDisplay: "100,100,96", returnGeometry: false, f: "json" })}`, {}, 5000);
+    const j = await getJSON(`${SOURCES.nlcdBackup}?${qs({ geometry: `${x},${y}`, geometryType: "esriGeometryPoint", sr: 4326, layers: "all", tolerance: 0, mapExtent: `${x - e},${y - e},${x + e},${y + e}`, imageDisplay: "100,100,96", returnGeometry: false, f: "json" })}`, {}, 7000);
     return nlcdCode(j?.results?.[0]?.attributes || {});
   };
   const run = async (fn: (p: Pt) => Promise<number | null>) => (await Promise.allSettled(pts.map(fn))).flatMap((g) => (g.status === "fulfilled" && g.value != null ? [g.value] : []));
@@ -190,7 +195,7 @@ export async function osmFacts(rings: Ring[], c: Pt) {
   const b = bbox(rings), pad = 0.0007; // ~70 m
   const box = `${b.s - pad},${b.w - pad},${b.n + pad},${b.e + pad}`;
   const q = `[out:json][timeout:15];(way["highway"](${box});way["waterway"~"river|stream|canal"](${box});way["natural"="water"](${box}););out geom;(node["power"="substation"](around:4828,${c[1]},${c[0]});way["power"="substation"](around:4828,${c[1]},${c[0]}););out center;`;
-  const j = await getJSON(SOURCES.overpass, { method: "POST", body: "data=" + encodeURIComponent(q), headers: { "Content-Type": "application/x-www-form-urlencoded" } }, 5500);
+  const j = await getJSON(SOURCES.overpass, { method: "POST", body: "data=" + encodeURIComponent(q), headers: { "Content-Type": "application/x-www-form-urlencoded" } }, 8000);
   return osmSummarize(rings, c, j?.elements || []);
 }
 export function osmSummarize(rings: Ring[], c: Pt, els: any[]) {
@@ -208,22 +213,32 @@ export function osmSummarize(rings: Ring[], c: Pt, els: any[]) {
   return { access, frontage: frontAll, busyRoad: frontBusy >= 100, water, substationMi: subMi };
 }
 
-// ---------- put it together
-export type LookupResult = { fields: Record<string, any>; found: string[]; notes: string[] };
-export async function lookupFacts(p: Record<string, any>): Promise<LookupResult> {
-  const notes: string[] = [], found: string[] = [];
+// ---------- put it together (two calls, so each fits inside the server's 10-second limit)
+export type Shape = { rings: Ring[]; source: string; notes: string[] };
+export type ParcelResult = { fields: Record<string, any>; shape: Shape | null; notes: string[] };
+const r6 = (n: number) => Math.round(n * 1e6) / 1e6;
+function simplify(r: Ring, max = 200): Ring { if (r.length <= max) return r; const step = r.length / max; const out = Array.from({ length: max }, (_, i) => r[Math.floor(i * step)]); out.push(r[r.length - 1]); return out; }
+export async function parcelStep(p: Record<string, any>): Promise<ParcelResult> {
+  const notes: string[] = [];
   let parcel: Awaited<ReturnType<typeof findParcel>> = null;
-  try { parcel = await findParcel(p); } catch (e: any) { notes.push(`Parcel map: ${e.message || "no answer"}`); }
+  try { parcel = await findParcel(p); } catch (e: any) { notes.push(`The state parcel map didn't answer (${/abort/i.test(e?.message || "") ? "too slow" : e?.message || "no answer"}); try again later.`); return { fields: {}, shape: null, notes }; }
   if (!parcel || !parcel.rings.length) {
-    notes.push(String(p.State || "").toUpperCase() === "NC" || String(p.State || "").toUpperCase() === "FL" ? "Couldn't find this parcel number on the state parcel map." : "Automatic lookups cover NC and FL parcels.");
-    return { fields: {}, found, notes };
+    notes.push(["NC", "FL"].includes(String(p.State || "").toUpperCase()) ? "Couldn't find this parcel number on the state parcel map." : "Automatic lookups cover NC and FL parcels.");
+    return { fields: {}, shape: null, notes };
   }
-  found.push(parcel.source);
-  const rings = parcel.rings, c = centroid(rings);
-  const fields: Record<string, any> = { Latitude: Math.round(c[1] * 1e6) / 1e6, Longitude: Math.round(c[0] * 1e6) / 1e6 };
+  const rings = parcel.rings.map((r) => simplify(r).map(([x, y]) => [r6(x), r6(y)] as Pt));
+  const c = centroid(rings);
+  const fields: Record<string, any> = { Latitude: r6(c[1]), Longitude: r6(c[0]) };
   if (!(Number(p.Acres) > 0) && parcel.acres) fields.Acres = Math.round(parcel.acres * 100) / 100;
   else if (parcel.acres && Number(p.Acres) > 0 && Math.abs(parcel.acres - Number(p.Acres)) / Number(p.Acres) > 0.1) notes.push(`State map shows ${parcel.acres} acres (your list says ${p.Acres}).`);
   if (parcel.building) notes.push(`County records show a building on this parcel${parcel.use ? ` (${parcel.use.toLowerCase()})` : ""}: check that it's vacant land.`);
+  return { fields, shape: { rings, source: parcel.source, notes }, notes };
+}
+export type LookupResult = { fields: Record<string, any>; found: string[]; notes: string[] };
+export async function landStep(shape: Shape): Promise<LookupResult> {
+  const notes = [...(shape.notes || [])], found = [shape.source];
+  const rings = shape.rings, c = centroid(rings);
+  const fields: Record<string, any> = {};
   const pts = samplePoints(rings, 60), coverPts = samplePoints(rings, 9);
   const [fl, lc, os] = await Promise.allSettled([floodShare(rings, pts), landCover(coverPts), osmFacts(rings, c)]);
   let wet = 0;
@@ -244,6 +259,13 @@ export async function lookupFacts(p: Record<string, any>): Promise<LookupResult>
     if (o.access === "Landlocked") notes.push("No road found along the boundary. It may have a recorded easement: check the deed.");
   } else notes.push(`Roads and power: ${os.reason?.message || "no answer"}`);
   return { fields, found, notes };
+}
+// Both steps in one go (used by tests and anything that isn't time-limited).
+export async function lookupFacts(p: Record<string, any>): Promise<LookupResult> {
+  const a = await parcelStep(p);
+  if (!a.shape) return { fields: a.fields, found: [], notes: a.notes };
+  const b = await landStep(a.shape);
+  return { fields: { ...a.fields, ...b.fields }, found: b.found, notes: b.notes };
 }
 
 // Which facts the manager set by hand (auto lookups never overwrite them).

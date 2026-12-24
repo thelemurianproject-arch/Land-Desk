@@ -560,7 +560,7 @@ function landCard(id, f) {
   const toggle = (field, label) => h("button", { class: `chip${f[field] ? " on" : ""}`, type: "button", onclick: () => save({ [field]: !f[field] }) }, (f[field] ? "✓ " : "") + label);
   const look = h("button", { class: "btn", type: "button", onclick: async (e) => {
     const b = e.currentTarget; b.disabled = true; b.textContent = "Looking up…";
-    try { const r = await api(`facts/${id}`, { method: "POST" }); parcelsCache = null; toast(r.found?.length ? "Land facts updated." : "Not found on the state map."); leadView(id); }
+    try { const r = await lookupLand(id); parcelsCache = null; toast(r.found?.length ? "Land facts updated." : (r.notes?.[0] || "Not found on the state map.")); leadView(id); }
     catch (x) { toast(x.message, "bad"); b.disabled = false; b.textContent = "Look up from maps"; }
   } }, auto ? "Look up again" : "Look up from maps");
   const mapLink = f.Latitude && f.Longitude ? h("a", { class: "btn", href: `https://www.google.com/maps/@${f.Latitude},${f.Longitude},600m/data=!3m1!1e3`, target: "_blank", rel: "noopener" }, "See it on a map") : null;
@@ -810,6 +810,11 @@ async function outreachView() {
 }
 
 // ---------- Skip-trace agent (manager only)
+// Find the parcel, then check flood, cover, roads and power (two calls).
+async function lookupLand(id) {
+  const a = await api(`facts/${id}`, { method: "POST" });
+  return a.next === "land" ? api(`facts/${id}?step=land`, { method: "POST" }) : a;
+}
 // Land facts from public maps, three leads at a time (each takes a few seconds).
 async function runFacts(parcelIds, out) {
   const bar = h("div", { class: "bt" }, h("span", { class: "bf", style: "width:0%" }));
@@ -819,7 +824,7 @@ async function runFacts(parcelIds, out) {
   const worker = async () => {
     while (queue.length) {
       const id = queue.shift();
-      try { const r = await api(`facts/${id}`, { method: "POST" }); r.found?.length ? found++ : missed++; }
+      try { const r = await lookupLand(id); r.found?.length ? found++ : missed++; }
       catch { failed++; }
       done++; bar.firstChild.style.width = `${(done / parcelIds.length) * 100}%`;
       label.textContent = `Land facts: ${done} of ${parcelIds.length} leads…`;
