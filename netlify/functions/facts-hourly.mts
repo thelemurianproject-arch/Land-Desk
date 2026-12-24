@@ -1,4 +1,4 @@
-// Every hour, looks up land facts for up to 2 new leads, so nobody has to tap "Look up from maps".
+// Every 10 minutes, looks up land facts for up to 3 new leads (about 18 an hour), so nobody has to tap "Look up from maps".
 import type { Config } from "@netlify/functions";
 import { factsCandidates, factsParcel, factsLand } from "../../lib/factsrun.mts";
 
@@ -8,13 +8,13 @@ async function one(id: string) {
 }
 export default async () => {
   try {
-    const ids = (await factsCandidates()).slice(0, 2);
+    const ids = (await factsCandidates()).slice(0, 3);
     const r = await Promise.allSettled(ids.map(one));
-    console.log(`facts-hourly: ${ids.length} looked up, ${r.filter((x) => x.status === "rejected").length} failed`);
+    console.log(`facts-auto: ${ids.length} looked up, ${r.filter((x) => x.status === "rejected").length} failed`);
   } catch (e: any) {
     console.error("facts-hourly:", e?.message);
   }
   return new Response("ok");
 };
 
-export const config: Config = { schedule: "17 * * * *" };
+export const config: Config = { schedule: "*/10 * * * *" };
