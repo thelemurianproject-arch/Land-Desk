@@ -66,6 +66,7 @@ globalThis.fetch = async (url, init = {}) => {
     if (wanted.length) recs = recs.map((r) => ({ id: r.id, fields: Object.fromEntries(Object.entries(r.fields).filter(([k]) => wanted.includes(k))) }));
     return ok({ records: recs });
   }
+  if (method === "DELETE") { for (const d of u.searchParams.getAll("records[]")) delete tbl[d]; return ok({ records: [] }); }
   const body = JSON.parse(init.body);
   writes.push({ table, method, body });
   if (method === "PATCH") for (const r of body.records) Object.assign(tbl[r.id], r.fields);
@@ -183,7 +184,7 @@ test("manager edits are limited to editable fields", async () => {
   setUser({ id: "u2", email: "boss@example.com", roles: ["manager"] });
   await call("parcels/recA", { method: "PATCH", body: { "Target Offer": 120000, "Dial Status": "READY", "CLT Score (0-100)": 100 } });
   const fields = writes[0].body.records[0].fields;
-  assert.deepEqual(Object.keys(fields), ["Target Offer"]);
+  assert.deepEqual(Object.keys(fields), ["Target Offer", "Price Source"]); // a hand-set price is marked so recalculating never overwrites it
 });
 
 test("cross-site writes are refused", async () => {
@@ -698,4 +699,64 @@ test("wrong codes are limited: 5 per device per 15 minutes; the setup code still
   process.env.SETUP_CODE = "moonland-reset-2026";
   assert.equal((await loginWith("moonland-reset-2026", "10.7.7.7")).status, 200);
   delete process.env.SETUP_CODE;
+});
+
+// ---------- pricing ----------
+import { pickRate, estimate } from "../lib/pricing.mts";
+const RATES = [
+  { County: "Harnett", State: "NC", "Min Acres": 0, "Max Acres": 20, "Price per Acre": 9000 },
+  { County: "Harnett", State: "NC", "Min Acres": 20, "Max Acres": 100, "Price per Acre": 5000 },
+  { County: "", State: "NC", "Min Acres": 0, "Max Acres": null, "Price per Acre": 3000 },
+];
+test("pricing: picks the county and size rate, falls back to statewide, none outside", () => {
+  assert.equal(pickRate(RATES, "Harnett County", "NC", 60)["Price per Acre"], 5000);
+  assert.equal(pickRate(RATES, "harnett", "nc", 10)["Price per Acre"], 9000);
+  assert.equal(pickRate(RATES, "Harnett", "NC", 226)["Price per Acre"], 3000); // no Harnett band covers 226 ac: statewide
+  assert.equal(pickRate(RATES, "Johnston", "NC", 40)["Price per Acre"], 3000);
+  assert.equal(pickRate(RATES, "Polk", "FL", 40), null);
+});
+test("pricing: market value, offer percentage, and the buyer cap", () => {
+  const p = { County: "Harnett", State: "NC", Acres: 60 };
+  const e = estimate(p, RATES, { offerPct: 40, fee: 0 }, []);
+  assert.equal(e["Est. Market Value"], 300000);
+  assert.equal(e["Target Offer"], 120000);
+  assert.match(e["Price Source"], /Estimate: Harnett County, 20–100 acres at \$5,000\/acre · offer 40%/);
+  const buyer = { fields: { "Buyer Name": "B", Active: true, "Target States / Counties": "Harnett", "Min Acres": 20, "Max Acres": 400, "Max Price per Acre": 2000 } };
+  const capped = estimate(p, RATES, { offerPct: 40, fee: 20000 }, [buyer]);
+  assert.equal(capped["Target Offer"], 100000); // 60 ac x $2,000 - $20,000 fee
+  assert.match(capped["Price Source"], /capped by your best buyer/);
+  assert.equal(estimate({ County: "Harnett", State: "NC" }, RATES, { offerPct: 40, fee: 0 }, []), null); // no acres
+  assert.equal(estimate(p, RATES, { offerPct: 0, fee: 0 }, [])["Target Offer"], undefined); // no offer % set yet
+  assert.equal(estimate(p, RATES, { offerPct: 50, fee: 0 }, [], 400000)["Target Offer"], 200000); // value from the file wins
+});
+test("pricing API: settings, rates, upload prices new leads, manual prices are never overwritten", async () => {
+  setUser({ id: "u1", email: "caller@example.com", roles: ["caller"] });
+  assert.equal((await call("pricing")).status, 403);
+  setUser({ id: "u2", email: "boss@example.com", roles: ["manager"] });
+  db.tblwJnKjqJ3CaD4x9 = {}; db.tbl1HQtDkJiLXLLzW = {}; db.tbllhqenJ3Flre8mE = {};
+  assert.equal((await call("pricing/rates", { method: "POST", body: { County: "Harnett County", State: "nc", "Min Acres": 20, "Max Acres": 100, "Price per Acre": 5000 } })).status, 200);
+  assert.equal((await call("pricing/rates", { method: "POST", body: { County: "Harnett", "Price per Acre": 0 } })).status, 400);
+  assert.equal((await call("pricing/settings", { method: "POST", body: { offerPct: 40, fee: 15000 } })).status, 200);
+  const pr = await (await call("pricing")).json();
+  assert.deepEqual(pr.settings, { offerPct: 40, fee: 15000 });
+  assert.equal(pr.rates[0].County, "Harnett"); assert.equal(pr.rates[0].State, "NC");
+  // upload: priced automatically
+  const { headers, rows } = parseCSV("Owner,County,State,APN,Acres\nAnn Lee,Harnett,NC,9-1,60\nBo Ray,Polk,FL,9-2,10");
+  const imp = await (await call("import", { method: "POST", body: { rows: buildRows(rows, autoMap(headers)) } })).json();
+  assert.equal(imp.priced, 1);
+  const ann = Object.values(db.tbl95ljz29pzmCOYU).find((p) => p["APN / Parcel ID"] === "9-1");
+  assert.equal(ann["Est. Market Value"], 300000); assert.equal(ann["Target Offer"], 120000);
+  // you set a price by hand; recalculate leaves it alone
+  const annId = Object.entries(db.tbl95ljz29pzmCOYU).find(([, p]) => p === ann)[0];
+  const ANN = "recANN0000000001A"; db.tbl95ljz29pzmCOYU[ANN] = ann; delete db.tbl95ljz29pzmCOYU[annId];
+  await call(`parcels/${ANN}`, { method: "PATCH", body: { "Target Offer": 99000 } });
+  assert.equal(db.tbl95ljz29pzmCOYU[ANN]["Price Source"], "Set by you");
+  await call("pricing/settings", { method: "POST", body: { offerPct: 50, fee: 0 } });
+  const rc = await (await call("pricing/recalc", { method: "POST" })).json();
+  assert.equal(db.tbl95ljz29pzmCOYU[ANN]["Target Offer"], 99000);
+  assert.ok(rc.setByYou >= 1 && rc.noRate >= 1);
+  // a caller never receives prices
+  setUser({ id: "u1", email: "caller@example.com", roles: ["caller"] });
+  const q = await (await call("queue")).json();
+  for (const r of q.records) assert.ok(!("Target Offer" in r.fields) && !("Est. Market Value" in r.fields));
 });

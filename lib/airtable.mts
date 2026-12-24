@@ -12,6 +12,8 @@ export const T = {
   scanlog: "tblYeq0eM468QV6Mc",
   skiplog: "tblWhQs6qC0bMcsUI",
   team: "tblxMlUGPvbiKhDNw",
+  rates: "tblwJnKjqJ3CaD4x9",
+  settings: "tbl1HQtDkJiLXLLzW",
 } as const;
 
 export class ConfigError extends Error {}
@@ -121,6 +123,10 @@ export async function updateMany(table: string, rows: { id: string; fields: Reco
   for (let i = 0; i < rows.length; i += 10) {
     await call(table, { method: "PATCH", body: JSON.stringify({ records: rows.slice(i, i + 10), typecast: true }) });
   }
+}
+
+export async function remove(table: string, id: string): Promise<void> {
+  await call(`${table}?records[]=${encodeURIComponent(id)}`, { method: "DELETE" });
 }
 
 // Escape a string for use inside an Airtable formula string literal.

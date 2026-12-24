@@ -2,7 +2,8 @@ import type { Config, Context } from "@netlify/functions";
 import { createHash } from "node:crypto";
 import { loginBlocked, loginFailed } from "../../lib/throttle.mts";
 import { newCode, codeId, codeIdsFor, hashCode, checkCode, makeSession, readSession, cookieFrom, setCookie, clearCookie, isSetupCode, normalizeCode } from "../../lib/session.mts";
-import { T, list, get, update, create, createMany, updateMany, q, ConfigError } from "../../lib/airtable.mts";
+import { T, list, get, update, create, createMany, updateMany, remove, q, ConfigError } from "../../lib/airtable.mts";
+import { estimate, needsPricing, SET_BY_YOU, DEFAULTS, type Rate, type Settings } from "../../lib/pricing.mts";
 import {
   SkipConfigError, SkipApiError, skipConfigured, monthlyLimit, MAX_CREDITS_PER_LEAD,
   lookup, dncCheck, digits as digitsOf, buildQuery, pickPerson, candidates, decide, otherPhonesText, type Query,
@@ -25,6 +26,13 @@ const json = (data: unknown, status = 200, extra: Record<string, string> = {}) =
   });
 
 type User = { id: string; name: string; role: "manager" | "caller" };
+async function loadPricing() {
+  const [rateRecs, setRecs, buyers] = await Promise.all([list(T.rates, {}), list(T.settings, {}), list(T.buyers, {})]);
+  const rates: Rate[] = rateRecs.map((r) => ({ id: r.id, ...r.fields }));
+  const val = (name: string) => Number(setRecs.find((r) => r.fields.Name === name)?.fields.Value) || 0;
+  const settings: Settings = { ...DEFAULTS, offerPct: val("Offer %"), fee: val("Assignment fee") };
+  return { rates, settings, buyers, setRecs, rateRecs };
+}
 const setupPrint = () => createHash("sha256").update(normalizeCode(process.env.SETUP_CODE || "")).digest("hex").slice(0, 12);
 const pause = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
@@ -442,8 +450,17 @@ export default async (req: Request, context: Context) => {
         }
         return f;
       });
+      // Price every new lead from your rates (a market value in the file is kept; the offer comes from your formula).
+      const pc = parcels.length ? await loadPricing().catch(() => null) : null;
+      let priced = 0;
+      if (pc) for (const f of parcels) {
+        const fromFile = Number(f["Est. Market Value"]) || undefined;
+        if (f["Target Offer"]) continue;
+        const est = estimate(f, pc.rates, pc.settings, pc.buyers, fromFile);
+        if (est) { Object.assign(f, est); priced++; }
+      }
       const made = parcels.length ? await createMany(T.parcels, parcels) : [];
-      return json({ created: made.length, owners: madeOwners.length, skipped, parcelIds: made.map((r: any) => r.id) });
+      return json({ created: made.length, owners: madeOwners.length, skipped, priced, parcelIds: made.map((r: any) => r.id) });
     }
     if (resource === "parcels" && id && method === "GET") {
       const rec = await get(T.parcels, id);
@@ -453,6 +470,7 @@ export default async (req: Request, context: Context) => {
     }
     if (resource === "parcels" && id && method === "PATCH") {
       const fields = pick(await body(req), PARCEL_EDITABLE);
+      if ("Est. Market Value" in fields || "Target Offer" in fields) fields["Price Source"] = SET_BY_YOU;
       const rec = await update(T.parcels, id, fields);
       return json({ record: rec });
     }
@@ -463,6 +481,50 @@ export default async (req: Request, context: Context) => {
     if (resource === "owners" && id && method === "PATCH") {
       const rec = await update(T.owners, id, pick(await body(req), OWNER_EDITABLE));
       return json({ record: rec });
+    }
+
+    // ===== Pricing: rates, settings, recalculate =====
+    if (resource === "pricing") {
+      if (!id && method === "GET") {
+        const pc = await loadPricing();
+        return json({ rates: pc.rates, settings: pc.settings });
+      }
+      if (id === "settings" && method === "POST") {
+        const b = await body(req);
+        const pct = Number(b.offerPct), fee = Number(b.fee) || 0;
+        if (!(pct >= 0 && pct <= 100)) throw new HttpError(400, "Offer percentage must be between 0 and 100");
+        if (fee < 0) throw new HttpError(400, "Assignment fee can't be negative");
+        const { setRecs } = await loadPricing();
+        for (const [name, value] of [["Offer %", pct], ["Assignment fee", fee]] as const) {
+          const row = setRecs.find((r) => r.fields.Name === name);
+          row ? await update(T.settings, row.id, { Value: value }) : await create(T.settings, { Name: name, Value: value });
+        }
+        return json({ ok: true });
+      }
+      if (id === "rates" && method === "POST" && !sub) {
+        const b = await body(req);
+        const f = { County: String(b.County || "").trim().replace(/\s+county$/i, ""), State: String(b.State || "").trim().toUpperCase().slice(0, 2),
+          "Min Acres": Number(b["Min Acres"]) || 0, "Max Acres": b["Max Acres"] === "" || b["Max Acres"] == null ? null : Number(b["Max Acres"]), "Price per Acre": Number(b["Price per Acre"]) };
+        if (!(f["Price per Acre"] > 0)) throw new HttpError(400, "Enter a price per acre");
+        if (!f.County && !f.State) throw new HttpError(400, "Enter a county or a state");
+        if (f["Max Acres"] != null && f["Max Acres"] < f["Min Acres"]) throw new HttpError(400, "The 'to' acres must be bigger than the 'from' acres");
+        const rec = await create(T.rates, { ...f, Rate: `${f.County ? f.County + " " : ""}${f.State} ${f["Min Acres"]}-${f["Max Acres"] ?? "+"} ac` });
+        return json({ record: rec });
+      }
+      if (id === "rates" && sub && method === "DELETE") { await remove(T.rates, sub); return json({ ok: true }); }
+      if (id === "recalc" && method === "POST") {
+        const pc = await loadPricing();
+        const recs = await list(T.parcels, { fields: ["Acres", "County", "State", "Status", "Price Source", "Est. Market Value", "Target Offer"] });
+        const ups: { id: string; fields: Record<string, any> }[] = []; let noRate = 0, mine = 0;
+        for (const r of recs) {
+          if (!needsPricing(r.fields)) { if (r.fields["Price Source"] === SET_BY_YOU) mine++; continue; }
+          const est = estimate(r.fields, pc.rates, pc.settings, pc.buyers);
+          if (!est) { noRate++; continue; }
+          if (est["Est. Market Value"] !== r.fields["Est. Market Value"] || est["Target Offer"] !== r.fields["Target Offer"] || est["Price Source"] !== r.fields["Price Source"]) ups.push({ id: r.id, fields: est });
+        }
+        await updateMany(T.parcels, ups);
+        return json({ updated: ups.length, noRate, setByYou: mine });
+      }
     }
 
     if (resource === "buyers" && !id && method === "GET") {
