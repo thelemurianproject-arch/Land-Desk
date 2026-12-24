@@ -1,3 +1,4 @@
+import L from "leaflet";
 import { RULES, TRACKS, VOICEMAIL, DISCOVERY, OBJECTIONS, trackKey, fill } from "./scripts.js";
 import { parseCSV, TARGETS, autoMap, buildRows } from "./importer.js";
 
@@ -76,7 +77,7 @@ const MORE_PATHS = ["more", "owners", "owner", "buyer", "pricing", "buyers", "ou
 function nav() {
   const here = (location.hash.replace(/^#\//, "").split("?")[0].split("/")[0]) || "";
   const tabs = TABS[S.role === "manager" ? "manager" : "caller"];
-  const active = (href) => { const p = href.slice(2); return here === p || (S.role === "manager" && p === "more" && MORE_PATHS.includes(here)) || (p === "leads" && here === "lead"); };
+  const active = (href) => { const p = href.slice(2); return here === p || (S.role === "manager" && p === "more" && MORE_PATHS.includes(here)) || (p === "leads" && (here === "lead" || here === "map")); };
   return h("nav", { class: "tabbar" }, tabs.map(([href, label, icon]) =>
     h("a", { href, class: active(href) ? "active" : "" }, h("span", { class: "ti", "aria-hidden": "true" }, icon), h("span", {}, label))));
 }
@@ -535,6 +536,62 @@ const LEAD_SECTIONS = [
     [["Contract Price", "number"], ["Assignment Fee Target", "number"], ["Contract Assignable", "check"], ["Contract Expiration", "date"]]],
   ["Calling details", (f) => f["Call Attempts"] ? `${f["Call Attempts"]} calls` : "", [["Assigned Caller", "text"], ["Call Attempts", "number"], ["Last Call Date", "date"], ["Last Call Outcome", "select"], ["Next Call Date", "date"], ["Caller Notes", "textarea"]]],
 ];
+// ---------- GIS map: parcel boundary on satellite, with parcel lines and flood zones
+const COUNTY_GIS = {
+  "harnett|NC": ["Harnett County GIS", "https://gis.harnett.org/gisviewer/"],
+  "johnston|NC": ["Johnston County MapClick", "https://www.johnstonnc.gov/gis2/content.cfm?PD=mc4"],
+  "franklin|NC": ["Franklin County GIS", "http://maps2.roktech.net/Franklin_GM4/"],
+  "pasco|FL": ["Pasco Property Appraiser", "https://search.pascopa.com/"],
+  "polk|FL": ["Polk Property Appraiser map", "https://map.polkpa.org/"],
+};
+const countyGis = (f) => COUNTY_GIS[`${String(f.County || "").toLowerCase().replace(/\s+county$/, "").trim()}|${String(f.State || "").toUpperCase()}`] || null;
+// Draws an ArcGIS map service (parcel lines, flood zones) as map tiles.
+const ArcLayer = L.TileLayer.extend({
+  getTileUrl(c) {
+    const b = this._tileCoordsToBounds(c), crs = this._map.options.crs;
+    const sw = crs.project(b.getSouthWest()), ne = crs.project(b.getNorthEast());
+    return `${this.options.service}/export?bbox=${sw.x},${sw.y},${ne.x},${ne.y}&bboxSR=3857&imageSR=3857&size=256,256&format=png32&transparent=true&f=image&layers=show:${this.options.layer}`;
+  },
+});
+function loadLeafletCss() { if (!document.querySelector('link[href="/leaflet.css"]')) document.head.append(h("link", { rel: "stylesheet", href: "/leaflet.css" })); }
+async function mapView(id) {
+  mount(shell("", loading()));
+  let data; try { data = await api(`parcels/${id}`); } catch (e) { return mount(shell("Map", errorBox(e))); }
+  const f = data.record.fields;
+  let shape = null; try { shape = JSON.parse(f["Parcel Shape"] || "null"); } catch { shape = null; }
+  const gis = countyGis(f);
+  const copyAndOpen = async () => {
+    try { await navigator.clipboard.writeText(String(f["APN / Parcel ID"] || "")); toast(`Parcel number copied. Paste it into the search on ${gis[0]}.`); } catch {}
+    window.open(gis[1], "_blank", "noopener");
+  };
+  const box = h("div", { class: "gismap" });
+  const place = [f.County ? `${f.County} County` : "", f.State].filter(Boolean).join(", ");
+  mount(shell("",
+    h("a", { class: "back", href: `#/lead/${id}` }, "‹ Lead"),
+    h("div", { class: "pagehead" }, h("h1", {}, f.Acres ? `${fmtNum(f.Acres, f.Acres < 10 ? 2 : 0)} acres` : "Map"), h("p", { class: "muted" }, [place, f["APN / Parcel ID"] && `Parcel ${f["APN / Parcel ID"]}`].filter(Boolean).join(" · "))),
+    shape || (f.Latitude && f.Longitude) ? box : h("div", { class: "card" }, h("p", {}, "This parcel hasn't been found on the state map yet. Tap Look up from maps on the lead first, or open the county GIS below.")),
+    h("p", { class: "muted small" }, shape ? "Yellow: this parcel. White lines: neighboring parcels. Blue: FEMA flood zones. Tap the layers button to switch." : ""),
+    h("div", { class: "row2" },
+      gis ? h("button", { class: "btn primary", type: "button", onclick: copyAndOpen }, `Open ${gis[0]}`) : null,
+      f.Latitude && f.Longitude ? h("a", { class: "btn", href: `https://www.google.com/maps/@${f.Latitude},${f.Longitude},600m/data=!3m1!1e3`, target: "_blank", rel: "noopener" }, "Google Maps") : null),
+    gis ? h("p", { class: "muted small mid" }, "The county's official map. The parcel number is copied for you: paste it into their search.") : null));
+  if (!(shape || (f.Latitude && f.Longitude))) return;
+  loadLeafletCss();
+  const map = L.map(box, { zoomControl: true, attributionControl: true });
+  const sat = L.tileLayer("https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}", { maxZoom: 19, attribution: "Imagery © Esri" }).addTo(map);
+  const streets = L.tileLayer("https://server.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/{z}/{y}/{x}", { maxZoom: 19, attribution: "© Esri" });
+  const overlays = {};
+  if (String(f.State || "").toUpperCase() === "NC") overlays["Parcel lines"] = new ArcLayer("", { service: "https://services.nconemap.gov/secure/rest/services/NC1Map_Parcels/MapServer", layer: 1, minZoom: 14, maxZoom: 19, opacity: 0.9, attribution: "Parcels: NC OneMap" }).addTo(map);
+  overlays["Flood zones"] = new ArcLayer("", { service: "https://hazards.fema.gov/arcgis/rest/services/public/NFHL/MapServer", layer: 28, maxZoom: 19, opacity: 0.45, attribution: "Flood: FEMA" }).addTo(map);
+  if (shape?.rings?.length) {
+    const poly = L.polygon(shape.rings.map((r) => r.map(([x, y]) => [y, x])), { color: "#ffd84d", weight: 3, fillOpacity: 0.08 }).addTo(map);
+    overlays["This parcel"] = poly;
+    map.fitBounds(poly.getBounds(), { padding: [20, 20] });
+  } else map.setView([f.Latitude, f.Longitude], 16);
+  L.control.layers({ Satellite: sat, Streets: streets }, overlays, { collapsed: true }).addTo(map);
+  setTimeout(() => map.invalidateSize(), 50);
+}
+
 // ---------- Who pays most: land facts and buyer types
 const FACT_CHIPS = [
   ["Access", "Access", ["Paved road", "Dirt road", "Easement", "Landlocked"]],
@@ -563,7 +620,7 @@ function landCard(id, f) {
     try { const r = await lookupLand(id); parcelsCache = null; toast(r.found?.length ? "Land facts updated." : (r.notes?.[0] || "Not found on the state map.")); leadView(id); }
     catch (x) { toast(x.message, "bad"); b.disabled = false; b.textContent = "Look up from maps"; }
   } }, auto ? "Look up again" : "Look up from maps");
-  const mapLink = f.Latitude && f.Longitude ? h("a", { class: "btn", href: `https://www.google.com/maps/@${f.Latitude},${f.Longitude},600m/data=!3m1!1e3`, target: "_blank", rel: "noopener" }, "See it on a map") : null;
+  const mapLink = h("a", { class: "btn", href: `#/map/${id}` }, "See it on GIS map");
   const best = fits[0];
   return h("div", { class: "card buyercard" },
     h("h3", {}, "Who pays most"),
@@ -1570,6 +1627,7 @@ async function route() {
     case "today": case "dashboard": return manager ? todayView() : queueView();
     case "numbers": return manager ? dashboardView() : queueView();
     case "pricing": return manager ? pricingView() : queueView();
+    case "map": return manager && id ? mapView(id) : queueView();
     case "more": return manager ? moreView() : queueView();
     case "leads": return manager ? leadsView() : queueView();
     case "lead": return manager && id ? leadView(id) : queueView();

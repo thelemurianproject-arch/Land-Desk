@@ -3,3 +3,8 @@ public/app.js
 .netlify
 .env
 test/.*.bundle.mjs
+public/leaflet.css
+public/images/
+list.csv
+shots/
+*.csv
