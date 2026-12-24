@@ -73,7 +73,7 @@ const TABS = {
   manager: [["#/today", "Today", "☀"], ["#/leads", "Leads", "▦"], ["#/queue", "Calls", "☎"], ["#/more", "More", "☰"]],
   caller: [["#/queue", "Calls", "☎"], ["#/scripts", "Script", "✎"]],
 };
-const MORE_PATHS = ["more", "owners", "owner", "buyer", "pricing", "buyers", "outreach", "sources", "users", "account", "numbers", "import", "skiptrace", "hot", "new", "scripts"];
+const MORE_PATHS = ["more", "findleads", "owners", "owner", "buyer", "pricing", "buyers", "outreach", "sources", "users", "account", "numbers", "import", "skiptrace", "hot", "new", "scripts"];
 function nav() {
   const here = (location.hash.replace(/^#\//, "").split("?")[0].split("/")[0]) || "";
   const tabs = TABS[S.role === "manager" ? "manager" : "caller"];
@@ -367,6 +367,7 @@ function moreView() {
   const row = (href, icon, title, sub) => h("a", { class: "morerow", href }, h("span", { class: "mi", "aria-hidden": "true" }, icon), h("span", { class: "mt" }, h("b", {}, title), h("span", {}, sub)), h("span", { class: "tdgo", "aria-hidden": "true" }, "›"));
   mount(shell("More",
     h("div", { class: "morelist" },
+      row("#/findleads", "🔎", "Find new leads", "Search county records for vacant land"),
       row("#/import", "⇪", "Upload a list", "Add leads from a spreadsheet"),
       row("#/leads?f=interested", "★", "Interested owners", "Leads your callers sent you")),
     h("div", { class: "morelist" },
@@ -1510,13 +1511,21 @@ function stateScanCard() {
   return box;
 }
 
+function findLeadsView() {
+  mount(shell("",
+    h("a", { class: "back", href: "#/more" }, "‹ More"),
+    h("div", { class: "pagehead" }, h("h1", {}, "Find new leads")),
+    stateScanCard(),
+    h("p", { class: "muted small mid" }, h("a", { href: "#/sources" }, "County scans: this week's notices and hand pulls ›"))));
+}
+
 async function sourcesView() {
   mount(shell("", loading()));
   let src, log; try { [src, log] = await Promise.all([api("sources").then((d) => d.records), api("scanlog").then((d) => d.records)]); }
   catch (e) { return mount(shell("County scans", errorBox(e))); }
   const scan = log[0];
   const back = h("a", { class: "back", href: "#/more" }, "‹ More");
-  if (!scan) return mount(shell("", back, h("div", { class: "pagehead" }, h("h1", {}, "County scans")), h("div", { class: "card empty" }, "No scans yet. The weekly scan runs Monday mornings."), h("h2", { class: "section" }, "State records scan"), stateScanCard()));
+  if (!scan) return mount(shell("", back, h("div", { class: "pagehead" }, h("h1", {}, "County scans")), h("div", { class: "card empty" }, "No scans yet. The weekly scan runs Monday mornings.")));
   const F = scan.fields;
   const tasks = parsePulls(F["Manual Pulls To Do"]);
   let done = new Set(readDone(scan.id));
@@ -1547,15 +1556,14 @@ async function sourcesView() {
   src.sort((a, b) => (order[a.fields["Last Scan Result"]] ?? 5) - (order[b.fields["Last Scan Result"]] ?? 5));
   mount(shell("",
     back,
-    h("div", { class: "pagehead" }, h("h1", {}, "This week")),
+    h("div", { class: "pagehead" }, h("h1", {}, "County scans")),
+    h("a", { class: "btn primary wide", href: "#/findleads" }, "Find new leads from county records"),
     h("p", { class: "muted" }, `Scan from ${when}. ${F["New Leads Added"] ?? 0} new ${F["New Leads Added"] === 1 ? "lead" : "leads"} added for you.`),
     F.Summary ? h("details", { class: "notesfold" }, h("summary", {}, "What the scan found"), h("p", {}, F.Summary)) : null,
     h("h2", { class: "section" }, tasks.length ? `To pull by hand (${tasks.length})` : "Nothing to pull by hand"),
     h("p", { class: "muted small" }, tasks.length ? "Some county sites block automatic searches. Follow the steps, then send the screenshots or files to Claude in your Community Land Trust project." : ""),
     h("div", { class: "tasks" }, tasks.map(taskCard)),
     finish,
-    h("h2", { class: "section" }, "State records scan"),
-    stateScanCard(),
     h("h2", { class: "section" }, "More"),
     h("div", { class: "folds" },
       h("details", { class: "fold" }, h("summary", {}, h("b", {}, "Past scans"), h("span", {}, `${log.length}`)),
@@ -1660,6 +1668,7 @@ async function route() {
     case "today": case "dashboard": return manager ? todayView() : queueView();
     case "numbers": return manager ? dashboardView() : queueView();
     case "pricing": return manager ? pricingView() : queueView();
+    case "findleads": return manager ? findLeadsView() : queueView();
     case "map": return manager && id ? mapView(id) : queueView();
     case "more": return manager ? moreView() : queueView();
     case "leads": return manager ? leadsView() : queueView();
