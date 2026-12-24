@@ -601,7 +601,7 @@ const FACT_CHIPS = [
 const wetWord = (n) => n == null ? null : n < 10 ? "None" : n < 50 ? "Some" : "Mostly";
 function landCard(id, f) {
   let vals = []; try { vals = JSON.parse(f["Buyer Values"] || "[]"); } catch { vals = []; }
-  const labels = { splitter: "Lot splitter", builder: "Homebuilder", rv: "RV park", mh: "Mobile-home park", commercial: "Commercial", timber: "Timber investor", hunting: "Hunting buyer", solar: "Solar developer", farmer: "Farmer", neighbor: "Neighbor", flipper: "Land flipper", conservation: "Conservation / CLT" };
+  const labels = { splitter: "Subdivider", builder: "Homebuilder", rv: "RV park", mh: "Mobile-home park", commercial: "Commercial", timber: "Timber investor", hunting: "Hunting buyer", solar: "Solar developer", farmer: "Farmer", neighbor: "Neighbor", flipper: "Land flipper", conservation: "Conservation / CLT" };
   const fits = vals.filter((v) => v.fits).sort((a, b) => (b.value || 0) - (a.value || 0));
   const nofit = vals.filter((v) => !v.fits);
   const save = async (body, msg = "Saved.") => { try { await api(`parcels/${id}`, { method: "PATCH", body }); parcelsCache = null; toast(msg); leadView(id); } catch (x) { toast(x.message, "bad"); } };
@@ -1323,7 +1323,7 @@ async function buyerView(id) {
   // Deals you can actually assign come first: under contract, then negotiating, then interested.
   const rank = (p) => ({ "Under contract": 0, Negotiating: 1 }[p.fields.Status] ?? (p.fields["Last Call Outcome"] === "Interested - send to manager" ? 2 : 3));
   // Leads whose best buyer is this buyer's type come first within each stage.
-  const BEST_TYPES = { "Lot splitter": ["Residential subdivider", "Land investor"], Homebuilder: ["Builder", "Residential subdivider"], "RV park": ["RV park / campground"], "Mobile-home park": ["Land investor", "Builder"], "Timber investor": ["Timber / forestry"], "Hunting buyer": ["Recreational / hunting"], "Conservation / CLT": ["Conservation"], "Land flipper": ["Land investor"], "Solar developer": ["Other", "Land investor"], Farmer: ["Other"] };
+  const BEST_TYPES = { Subdivider: ["Residential subdivider", "Land investor"], "Lot splitter": ["Residential subdivider", "Land investor"], Homebuilder: ["Builder", "Residential subdivider"], "RV park": ["RV park / campground"], "Mobile-home park": ["Land investor", "Builder"], "Timber investor": ["Timber / forestry"], "Hunting buyer": ["Recreational / hunting"], "Conservation / CLT": ["Conservation"], "Land flipper": ["Land investor"], "Solar developer": ["Other", "Land investor"], Farmer: ["Other"] };
   const typeFit = (p) => (BEST_TYPES[p.fields["Best Buyer"]] || []).includes(f["Buyer Type"]);
   const fitting = parcels.filter((p) => fits(b, p) && !sentIds.has(p.id)).sort((x, y) => rank(x) - rank(y) || Number(typeFit(y)) - Number(typeFit(x)) || (Number(y.fields.Acres) || 0) - (Number(x.fields.Acres) || 0));
   const byId = Object.fromEntries(parcels.map((p) => [p.id, p]));
@@ -1361,7 +1361,7 @@ function buyerMathCard(m) {
   };
   const counties = Object.keys(m.counties || {});
   return h("details", { class: "card fold buyermath" }, h("summary", {}, h("b", {}, "Buyer math"), h("span", {}, `Walk-away = best buyer less ${m.roomForError}% and your fee`)),
-    h("p", { class: "muted small" }, "Each lead is valued for lot splitters, homebuilders, RV and mobile-home parks, timber and hunting buyers, solar, farmers, neighbors, flippers and conservation buyers. These numbers drive that math."),
+    h("p", { class: "muted small" }, "Each lead is valued for subdividers, homebuilders, RV and mobile-home parks, timber and hunting buyers, solar, farmers, neighbors, flippers and conservation buyers. These numbers drive that math."),
     h("div", { class: "formgrid" },
       fld(["roomForError"], "Room for error (%)"), fld(["profitPct"], "Investor profit (%)"),
       fld(["sellCostPct"], "Resale costs (%)"), fld(["splitCostPerLot"], "Cost per new lot ($)", 500),

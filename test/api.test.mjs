@@ -806,7 +806,7 @@ const HR = [
 const lead = { County: "Harnett", State: "NC", Acres: 40 };
 const lookup = async (pid) => { const a = await (await call(`facts/${pid}`, { method: "POST" })).json(); return a.next === "land" ? (await call(`facts/${pid}?step=land`, { method: "POST" })).json() : a; };
 const by = (vals, k) => vals.find((v) => v.key === k);
-test("buyer types: a 40-acre tract on a paved road is a lot-splitter deal", () => {
+test("buyer types: a 40-acre tract on a paved road is a subdivider deal", () => {
   const v = valueBuyers(lead, { access: "Paved road", frontage: 600, cover: "Mixed", wetPct: 0 }, HR, DEFAULT_CONFIG);
   const s = by(v, "splitter");
   assert.ok(s.fits); assert.match(s.why, /3 lots of about 13.3 ac/);
@@ -878,7 +878,7 @@ test("land facts API: looks up a parcel, keeps your edits, and reprices from the
   // you correct a fact: it's remembered and the next lookup leaves it alone
   await call(`parcels/${PID}`, { method: "PATCH", body: { Access: "Landlocked" } });
   assert.match(db.tbl95ljz29pzmCOYU[PID]["Facts Source"], /Set by you: Access/);
-  assert.notEqual(db.tbl95ljz29pzmCOYU[PID]["Best Buyer"], "Lot splitter");
+  assert.notEqual(db.tbl95ljz29pzmCOYU[PID]["Best Buyer"], "Subdivider");
   await lookup(PID);
   assert.equal(db.tbl95ljz29pzmCOYU[PID].Access, "Landlocked");
   assert.match(db.tbl95ljz29pzmCOYU[PID]["Facts Source"], /Set by you: Access/);

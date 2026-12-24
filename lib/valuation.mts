@@ -59,7 +59,7 @@ export function mergeConfig(saved: any): Config {
 }
 
 export const BUYER_LABELS: Record<string, string> = {
-  splitter: "Lot splitter", builder: "Homebuilder", rv: "RV park", mh: "Mobile-home park", commercial: "Commercial",
+  splitter: "Subdivider", builder: "Homebuilder", rv: "RV park", mh: "Mobile-home park", commercial: "Commercial",
   timber: "Timber investor", hunting: "Hunting buyer", solar: "Solar developer", farmer: "Farmer",
   neighbor: "Neighbor", flipper: "Land flipper", conservation: "Conservation / CLT",
 };
@@ -102,7 +102,7 @@ export function valueBuyers(p: Record<string, any>, x: Facts, rates: Rate[], cfg
   const k = (n: number) => "$" + Math.round(n).toLocaleString("en-US");
   if (!acres) return out;
 
-  // Lot splitter: retail value of the lots they can create, less costs and profit.
+  // Subdivider: retail value of the lots they can create, less costs and profit.
   {
     let why = "", fits = false, value: number | null = null;
     if (landlocked) why = "Landlocked: no road to split along";
