@@ -5,6 +5,10 @@ import { newCode, codeId, codeIdsFor, hashCode, checkCode, makeSession, readSess
 import { T, list, get, update, create, createMany, updateMany, remove, q, ConfigError } from "../../lib/airtable.mts";
 import { estimate, needsPricing, SET_BY_YOU, DEFAULTS, type Rate, type Settings } from "../../lib/pricing.mts";
 import { priceLead } from "../../lib/leadprice.mts";
+import { loadPricing } from "../../lib/pricingload.mts";
+import { runStateScan, scanSettings } from "../../lib/scanrun.mts";
+import { SCAN_COUNTIES } from "../../lib/statescan.mts";
+import { factsParcel, factsLand, factsCandidates } from "../../lib/factsrun.mts";
 import { mergeConfig, valueBuyers, factsFrom } from "../../lib/valuation.mts";
 import { parcelStep, landStep, FACT_FIELDS, setByYou, sourceText } from "../../lib/landfacts.mts";
 import {
@@ -29,16 +33,6 @@ const json = (data: unknown, status = 200, extra: Record<string, string> = {}) =
   });
 
 type User = { id: string; name: string; role: "manager" | "caller" };
-async function loadPricing() {
-  const [rateRecs, setRecs, buyers] = await Promise.all([list(T.rates, {}), list(T.settings, {}), list(T.buyers, {})]);
-  const rates: Rate[] = rateRecs.map((r) => ({ id: r.id, ...r.fields }));
-  const val = (name: string) => Number(setRecs.find((r) => r.fields.Name === name)?.fields.Value) || 0;
-  const settings: Settings = { ...DEFAULTS, offerPct: val("Offer %"), fee: val("Assignment fee") };
-  const modelRow = setRecs.find((r) => r.fields.Name === "Buyer model");
-  let saved: any = null; try { saved = modelRow?.fields.Config ? JSON.parse(modelRow.fields.Config) : null; } catch { saved = null; }
-  const cfg = mergeConfig(saved);
-  return { rates, settings, buyers, setRecs, rateRecs, cfg, modelRow };
-}
 const CLOSED_STAGES = ["Assigned to buyer", "Acquired for CLT", "Dead / pass"];
 // Write only what changed.
 function changed(cur: Record<string, any>, next: Record<string, any>) {
@@ -564,37 +558,35 @@ export default async (req: Request, context: Context) => {
 
     // ===== Land facts: automatic lookups from public maps =====
     if (resource === "facts" && id === "candidates" && method === "GET") {
-      const recs = await list(T.parcels, { fields: ["Status", "APN / Parcel ID", "State", "Facts Source"] });
-      const ids = recs.filter((r) => !CLOSED_STAGES.includes(r.fields.Status) && r.fields["APN / Parcel ID"] && ["NC", "FL"].includes(String(r.fields.State || "").toUpperCase()) && (!/^Auto /m.test(String(r.fields["Facts Source"] || "")) || /^Auto [^\n]*(nothing found|didn't answer)/m.test(String(r.fields["Facts Source"] || "")))).map((r) => r.id);
-      return json({ parcelIds: ids });
+      return json({ parcelIds: await factsCandidates() });
     }
     // Two steps, each its own call to stay inside the 10-second limit: ?step=parcel (default), then ?step=land.
     if (resource === "facts" && id && id !== "candidates" && method === "POST") {
       const step = new URL(req.url).searchParams.get("step") || "parcel";
-      let rec = await get(T.parcels, id);
-      const mine = setByYou(rec.fields["Facts Source"]);
-      const today = new Date().toISOString().slice(0, 10);
-      const keep = (o: Record<string, any>) => Object.fromEntries(Object.entries(o).filter(([k]) => !mine.includes(k)));
-      if (step === "parcel") {
-        const r = await parcelStep(rec.fields);
-        if (!r.shape) {
-          rec = await update(T.parcels, id, { "Facts Source": sourceText(`Auto ${today}: nothing found. ${r.notes.join(" ")}`, mine) });
-          return json({ record: rec, found: [], notes: r.notes, next: null });
+      const r = step === "parcel" ? await factsParcel(id) : await factsLand(id);
+      return json(r);
+    }
+
+    // ===== State records scan: vacant acreage with out-of-state or heir owners, from NC's statewide parcel map =====
+    if (resource === "statescan" && method === "GET") {
+      const pc = await loadPricing();
+      return json({ ...scanSettings(pc.setRecs), counties: SCAN_COUNTIES.map((c) => c.county) });
+    }
+    if (resource === "statescan" && method === "POST") {
+      const input = await body(req);
+      const pc = await loadPricing();
+      const cur = scanSettings(pc.setRecs);
+      if (input.minAcres != null || input.perCounty != null) {
+        const next = scanSettings([{ fields: { Name: "State scan min acres", Value: input.minAcres ?? cur.minAcres } }, { fields: { Name: "State scan leads per county", Value: input.perCounty ?? cur.perCounty } }]);
+        for (const [name, value] of [["State scan min acres", next.minAcres], ["State scan leads per county", next.perCounty]] as const) {
+          const row = pc.setRecs.find((r) => r.fields.Name === name);
+          if (row) await update(T.settings, row.id, { Value: value }); else await create(T.settings, { Name: name, Value: value });
         }
-        rec = await update(T.parcels, id, { ...keep(r.fields), "Parcel Shape": JSON.stringify(r.shape) });
-        return json({ record: rec, found: [r.shape.source], notes: r.notes, next: "land" });
+        if (!input.run) return json(next);
       }
-      let shape: any = null; try { shape = JSON.parse(rec.fields["Parcel Shape"] || "null"); } catch { shape = null; }
-      if (!shape?.rings?.length) throw new HttpError(400, "Find the parcel first");
-      const r = await landStep(shape);
-      const auto = `Auto ${today}: ${r.found.join(", ")}${r.notes.length ? ". " + r.notes.join(" ") : ""}`;
-      rec = await update(T.parcels, id, { ...keep(r.fields), "Facts Source": sourceText(auto, mine) });
-      if (!CLOSED_STAGES.includes(rec.fields.Status)) {
-        const pc = await loadPricing();
-        const d = changed(rec.fields, priceLead(rec.fields, pc.rates, pc.settings, pc.buyers, pc.cfg));
-        if (Object.keys(d).length) rec = await update(T.parcels, id, d);
-      }
-      return json({ record: rec, found: r.found, notes: r.notes, next: null });
+      const county = String(input.county || "");
+      if (!SCAN_COUNTIES.some((c) => c.county === county)) throw new HttpError(400, "Pick a county");
+      return json(await runStateScan(county));
     }
 
     if (resource === "buyers" && !id && method === "GET") {
@@ -705,6 +697,7 @@ export default async (req: Request, context: Context) => {
     throw new HttpError(404, "Not found");
   } catch (err: any) {
     if (err instanceof HttpError) return json({ error: err.message }, err.status);
+    if (err?.status === 400) return json({ error: err.message }, 400);
     if (err instanceof ConfigError) return json({ error: err.message, setup: true }, 503);
     if (err instanceof SkipConfigError) return json({ error: err.message, skipSetup: true }, 503);
     if (err instanceof SkipApiError) return json({ error: err.message }, err.status);

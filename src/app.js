@@ -1479,13 +1479,44 @@ function parsePulls(text) {
 function doneKey(scanId) { return `ld-pulls-${scanId}`; }
 function readDone(scanId) { try { return JSON.parse(localStorage.getItem(doneKey(scanId)) || "[]"); } catch { return []; } }
 function saveDone(scanId, arr) { try { localStorage.setItem(doneKey(scanId), JSON.stringify(arr)); } catch { /* private mode */ } }
+// ---------- State records scan (NC statewide parcel map)
+function stateScanCard() {
+  const box = h("div", { class: "card" }, h("p", { class: "muted" }, "Loading…"));
+  api("statescan").then((cfg) => {
+    const acres = h("input", { type: "number", min: 2, max: 1000, value: cfg.minAcres, inputmode: "numeric" });
+    const per = h("input", { type: "number", min: 0, max: 200, value: cfg.perCounty, inputmode: "numeric" });
+    const out = h("div", { class: "scanout" });
+    const save = async () => { const r = await api("statescan", { method: "POST", body: { minAcres: Number(acres.value), perCounty: Number(per.value) } }); acres.value = r.minAcres; per.value = r.perCounty; toast("Saved."); };
+    const run = (county) => async (e) => {
+      const b = e.currentTarget; b.disabled = true; const label = b.textContent; b.textContent = "Searching…";
+      try {
+        const r = await api("statescan", { method: "POST", body: { county, minAcres: Number(acres.value), perCounty: Number(per.value), run: true } });
+        const x = r.results[0];
+        out.prepend(h("p", { class: "small" }, x.error ? `${county}: ${x.error}` : `${county}: ${fmtNum(x.vacant)} vacant tracts of ${r.minAcres}+ acres, ${fmtNum(x.eligible)} with out-of-state or heir owners you don't have yet. Added ${x.created}.`));
+        if (x.created) toast(`Added ${x.created} ${county} leads. Land facts fill in on their own within a few hours.`);
+      } catch (err) { out.prepend(h("p", { class: "form-error" }, err.message)); }
+      b.disabled = false; b.textContent = label;
+    };
+    box.replaceChildren(
+      h("p", {}, "Every Monday the app searches North Carolina's statewide county tax records for vacant land (no building value) whose owner mails from another state or is listed as heirs or an estate. New ones are added as leads, priced, and looked up on the maps automatically."),
+      h("div", { class: "row2" },
+        h("label", { class: "field" }, h("span", {}, "Smallest tract (ac)"), acres),
+        h("label", { class: "field" }, h("span", {}, "Leads per county a week"), per)),
+      h("button", { class: "btn", type: "button", onclick: save }, "Save"),
+      h("p", { class: "muted small" }, "Biggest tracts come first. Set leads per county to 0 to pause. Run one now:"),
+      h("div", { class: "row2" }, cfg.counties.map((c) => h("button", { class: "btn", type: "button", onclick: run(c) }, c))),
+      out);
+  }).catch((e) => box.replaceChildren(errorBox(e)));
+  return box;
+}
+
 async function sourcesView() {
   mount(shell("", loading()));
   let src, log; try { [src, log] = await Promise.all([api("sources").then((d) => d.records), api("scanlog").then((d) => d.records)]); }
   catch (e) { return mount(shell("County scans", errorBox(e))); }
   const scan = log[0];
   const back = h("a", { class: "back", href: "#/more" }, "‹ More");
-  if (!scan) return mount(shell("", back, h("div", { class: "pagehead" }, h("h1", {}, "County scans")), h("div", { class: "card empty" }, "No scans yet. The weekly scan runs Monday mornings.")));
+  if (!scan) return mount(shell("", back, h("div", { class: "pagehead" }, h("h1", {}, "County scans")), h("div", { class: "card empty" }, "No scans yet. The weekly scan runs Monday mornings."), h("h2", { class: "section" }, "State records scan"), stateScanCard()));
   const F = scan.fields;
   const tasks = parsePulls(F["Manual Pulls To Do"]);
   let done = new Set(readDone(scan.id));
@@ -1523,6 +1554,8 @@ async function sourcesView() {
     h("p", { class: "muted small" }, tasks.length ? "Some county sites block automatic searches. Follow the steps, then send the screenshots or files to Claude in your Community Land Trust project." : ""),
     h("div", { class: "tasks" }, tasks.map(taskCard)),
     finish,
+    h("h2", { class: "section" }, "State records scan"),
+    stateScanCard(),
     h("h2", { class: "section" }, "More"),
     h("div", { class: "folds" },
       h("details", { class: "fold" }, h("summary", {}, h("b", {}, "Past scans"), h("span", {}, `${log.length}`)),

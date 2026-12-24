@@ -50,10 +50,16 @@ const mapReply = (u, init) => {
   const h = u.hostname; mapCalls.push(h);
   if (h === "services.nconemap.gov") {
     const where = u.searchParams.get("where");
+    if (where.includes("gisacres>=")) return { features: [
+      { attributes: { parno: "0500-00-0001.000", altparno: "050000    0001", ownname: "SMITH JOHN", mailadd: "1 MAIN ST", mcity: "ATLANTA", mstate: "GA", mzip: "30301", gisacres: 88.4, improvval: 0, struct: "N", saledatetx: "19950301", parusedesc: "AGRICULTURAL" } },
+      { attributes: { parno: "0500-00-0002.000", altparno: "050000    0002", ownname: "JONES MARY HEIRS", mailadd: "2 OAK RD", mcity: "DUNN", mstate: "NC", mzip: "28334", gisacres: 41, improvval: 0 } },
+      { attributes: { parno: "0500-00-0003.000", altparno: "050000    0003", ownname: "LOCAL OWNER", mailadd: "3 PINE", mcity: "LILLINGTON", mstate: "NC", mzip: "27546", gisacres: 60, improvval: 0 } },
+      { attributes: { parno: "0500-00-0004.000", altparno: "050000    0004", ownname: "FAR AWAY LLC", mailadd: "4 ELM", mcity: "MIAMI", mstate: null, mzip: "33101", gisacres: 30, improvval: 0 } },
+      { attributes: { parno: "0500-00-0005.000", altparno: "080654    0142", ownname: "ALREADY HAVE", mstate: "VA", mzip: "22201", gisacres: 53.5, improvval: 0 } } ], exceededTransferLimit: false };
     if (where.includes("cntyname='Harnett' AND altparno LIKE '080654%0142%'")) return { type: "FeatureCollection", features: [
       { type: "Feature", properties: { parno: "0664-07-6780.000", altparno: "080654    0142 02", gisacres: 58 }, geometry: { type: "Polygon", coordinates: [SQ_RING] } },
       { type: "Feature", properties: { parno: "0664-07-6780.000", altparno: "080654    0142", gisacres: 53.5, improvval: 85000, parusedesc: " RURAL HOME SITE -  SINGLE FAMILY RESIDENTIAL" }, geometry: { type: "Polygon", coordinates: [SQ_RING] } }] };
-    return where.includes("altparno LIKE '9%1%'") ? { type: "FeatureCollection", features: [{ type: "Feature", properties: { parno: "9-1", gisacres: 40.2 }, geometry: { type: "Polygon", coordinates: [SQ_RING] } }] } : { type: "FeatureCollection", features: [] };
+    return where.includes("altparno LIKE '9%1%'") ? { type: "FeatureCollection", features: [{ type: "Feature", properties: { parno: "9-1", gisacres: 40.2, ownname: "PAT LEE", mailadd: "9 BAY ST", mcity: "TAMPA", mstate: "FL", mzip: "33602" }, geometry: { type: "Polygon", coordinates: [SQ_RING] } }] } : { type: "FeatureCollection", features: [] };
   }
   if (h === "hazards.fema.gov") { // flood zone covers the north quarter
     const fs = SQ.n - (SQ.n - SQ.s) * 0.35;
@@ -886,6 +892,7 @@ test("land facts API: looks up a parcel, keeps your edits, and reprices from the
   assert.ok(Math.abs(f.Latitude - 35.4018) < 0.001);
   assert.match(f["Facts Source"], /^Auto \d{4}-\d\d-\d\d: NC OneMap parcels, FEMA flood map, USGS land cover, Census roads, USGS streams, OpenStreetMap power/);
   assert.equal(f["Water Present"], true); assert.equal(f["Busy Road"], false);
+  assert.deepEqual(f["Lead Signals"], ["Out-of-state owner"]); assert.match(f["Facts Source"], /out of state \(9 BAY ST, TAMPA, FL 33602\)/);
   assert.ok(!mapCalls.includes("overpass-api.de"));
   assert.ok(f["Best Buyer"]); assert.ok(f["Max Offer"] > 0 && f["Max Offer"] <= f["Best Buyer Price"]);
   assert.ok(f["Target Offer"] <= f["Max Offer"]);
@@ -918,4 +925,46 @@ test("land facts API: looks up a parcel, keeps your edits, and reprices from the
   assert.equal((await call(`facts/${PID}`, { method: "POST" })).status, 403);
   const q = await (await call("queue")).json();
   for (const rec of q.records) assert.ok(!("Best Buyer" in rec.fields) && !("Max Offer" in rec.fields));
+});
+
+import { ownerSignals, pickLeads } from "../lib/statescan.mts";
+test("state records scan: spots out-of-state and heir owners on vacant land", () => {
+  assert.equal(ownerSignals({ mstate: "GA", mzip: "30301" }).outOfState, true);
+  assert.equal(ownerSignals({ mstate: null, mzip: "33101" }).outOfState, true); // Franklin leaves the state blank: go by ZIP
+  assert.equal(ownerSignals({ mstate: null, mzip: "27549" }).outOfState, false);
+  assert.equal(ownerSignals({ ownname: "BROWN EST OF" }).heirs, true);
+  assert.equal(ownerSignals({ saledatetx: "19000101" }).longHeld, false); // placeholder date
+  assert.equal(ownerSignals({ saledatetx: "19940217" }, 2026).longHeld, true);
+  const seen = new Set();
+  const rows = [
+    { altparno: "1 2", ownname: "A", mstate: "VA", gisacres: 50, improvval: 0 },
+    { altparno: "1 3", ownname: "B", mstate: "VA", gisacres: 40, improvval: 12000 }, // has a building
+    { altparno: "1 4", ownname: "C", mstate: "NC", mzip: "27546", gisacres: 30, improvval: 0 }, // local owner
+    { altparno: "1 5", ownname: "D", mstate: "SC", gisacres: 20, improvval: 0 } ];
+  const { picks, eligible } = pickLeads(rows, { county: "Harnett", state: "NC", targetId: "rechI8ZgUUnO0tJoa" }, seen, 1, "2026-12-24");
+  assert.equal(eligible, 2); assert.equal(picks.length, 1);
+  assert.equal(picks[0].parcel.Acres, 50); assert.equal(picks[0].parcel.Status, "New lead");
+  assert.equal(picks[0].owner["DNC Status"], "Not checked"); assert.ok(!("Phone" in picks[0].owner));
+});
+test("state records scan API: adds new leads once, priced, never duplicates", async () => {
+  setUser({ id: "u2", email: "boss@example.com", roles: ["manager"] });
+  db.tblwJnKjqJ3CaD4x9 = Object.fromEntries(HR.map((r, i) => [`recRATE000000000${i}`, r]));
+  db.tbl1HQtDkJiLXLLzW = { recSET00000000001: { Name: "Offer %", Value: 50 }, recSET00000000002: { Name: "Assignment fee", Value: 15000 } };
+  db.tbl95ljz29pzmCOYU = { recHAVE000000001: { County: "Harnett", State: "NC", "APN / Parcel ID": "080654 0142" } };
+  db.tblG2XwXNuby6fU8W = {};
+  const set = await (await call("statescan", { method: "POST", body: { minAcres: 20, perCounty: 10 } })).json();
+  assert.equal(set.perCounty, 10);
+  const r = await (await call("statescan", { method: "POST", body: { county: "Harnett" } })).json();
+  assert.equal(r.results[0].created, 3, JSON.stringify(r)); // GA owner, heirs, Miami ZIP; not the local owner or the one we already have
+  const made = Object.values(db.tbl95ljz29pzmCOYU).filter((p) => p["Source URL"]?.includes("nconemap"));
+  assert.equal(made.length, 3);
+  const ga = made.find((p) => p.Acres === 88.4);
+  assert.deepEqual(ga["Lead Signals"], ["Out-of-state owner", "Long-held (20+ yrs)"]);
+  assert.ok(ga["Est. Market Value"] > 0 && ga["Target Offer"] > 0);
+  assert.deepEqual(ga["Target County"], ["rechI8ZgUUnO0tJoa"]);
+  assert.equal(Object.values(db.tblG2XwXNuby6fU8W).find((o) => o["Owner Name"] === "JONES MARY HEIRS")["Owner Type"], "Heirs / estate");
+  const again = await (await call("statescan", { method: "POST", body: { county: "Harnett" } })).json();
+  assert.equal(again.results[0].created, 0);
+  setUser({ id: "u1", email: "c@example.com", roles: ["caller"] });
+  assert.equal((await call("statescan", { method: "POST", body: { county: "Harnett" } })).status, 403);
 });

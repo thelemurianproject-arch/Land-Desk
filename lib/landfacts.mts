@@ -4,6 +4,7 @@
 //  - land cover and wetlands: USGS National Land Cover Database (MRLC)
 //  - roads, water and power substations: OpenStreetMap (Overpass API)
 // Every result is an estimate from maps; the manager can correct any fact on the lead page.
+import { ownerSignals } from "./statescan.mts";
 import type { Facts } from "./valuation.mts";
 
 type Pt = [number, number]; // [lon, lat]
@@ -26,7 +27,7 @@ export const SOURCES = {
 const FL_COUNTIES = ["Alachua", "Baker", "Bay", "Bradford", "Brevard", "Broward", "Calhoun", "Charlotte", "Citrus", "Clay", "Collier", "Columbia", "Miami-Dade", "DeSoto", "Dixie", "Duval", "Escambia", "Flagler", "Franklin", "Gadsden", "Gilchrist", "Glades", "Gulf", "Hamilton", "Hardee", "Hendry", "Hernando", "Highlands", "Hillsborough", "Holmes", "Indian River", "Jackson", "Jefferson", "Lafayette", "Lake", "Lee", "Leon", "Levy", "Liberty", "Madison", "Manatee", "Marion", "Martin", "Monroe", "Nassau", "Okaloosa", "Okeechobee", "Orange", "Osceola", "Palm Beach", "Pasco", "Pinellas", "Polk", "Putnam", "St. Johns", "St. Lucie", "Santa Rosa", "Sarasota", "Seminole", "Sumter", "Suwannee", "Taylor", "Union", "Volusia", "Wakulla", "Walton", "Washington"];
 export const flCountyNo = (c: string) => { const i = FL_COUNTIES.findIndex((x) => x.toLowerCase() === c.toLowerCase().replace(/\s+county$/, "")); return i < 0 ? null : i + 11; };
 
-async function getJSON(url: string, init: RequestInit = {}, ms = 7000): Promise<any> {
+export async function getJSON(url: string, init: RequestInit = {}, ms = 7000): Promise<any> {
   const ctl = new AbortController(); const t = setTimeout(() => ctl.abort(), ms);
   try {
     const res = await fetch(url, { ...init, signal: ctl.signal, headers: { "User-Agent": "LandDesk/1.0 (aboriginallandmanagement.netlify.app)", Accept: "application/json", ...(init.headers || {}) } });
@@ -116,7 +117,7 @@ export function frontageFeet(rings: Ring[], lines: Pt[][], near = 25): number {
 }
 
 // ---------- 1. parcel boundary
-export async function findParcel(p: Record<string, any>): Promise<{ rings: Ring[]; acres?: number; source: string; building?: boolean; use?: string } | null> {
+export async function findParcel(p: Record<string, any>): Promise<{ rings: Ring[]; acres?: number; source: string; building?: boolean; use?: string; owner?: Record<string, any> } | null> {
   const apns = apnVariants(p["APN / Parcel ID"]); const st = String(p.State || "").toUpperCase(); const county = String(p.County || "").replace(/\s+county$/i, "").trim();
   if (!apns.length) return null;
   const list = apns.map(sq).join(",");
@@ -130,7 +131,7 @@ export async function findParcel(p: Record<string, any>): Promise<{ rings: Ring[
     const tokens = raw.split(/[^0-9A-Za-z]+/).filter(Boolean);
     const match = isPin ? `parno IN (${list})` : `altparno LIKE ${sq(tokens.join("%") + "%")}`;
     const where = `${county ? `cntyname=${sq(title)} AND ` : ""}${match}`;
-    const j = await getJSON(`${SOURCES.ncParcels}?${qs({ where, outFields: "parno,altparno,gisacres,improvval,struct,parusedesc", returnGeometry: true, outSR: 4326, resultRecordCount: 10, f: "geojson" })}`, {}, 8500);
+    const j = await getJSON(`${SOURCES.ncParcels}?${qs({ where, outFields: "parno,altparno,gisacres,improvval,struct,parusedesc,ownname,ownname2,mailadd,mcity,mstate,mzip,saledatetx", returnGeometry: true, outSR: 4326, resultRecordCount: 10, f: "geojson" })}`, {}, 8500);
     const feats = j?.features || []; if (!feats.length) return null;
     const want = Number(p.Acres) || 0;
     // Split tracts share a number ("130529 0035", "130529 0035 02"...): the exact number wins, then the closest acreage.
@@ -140,7 +141,7 @@ export async function findParcel(p: Record<string, any>): Promise<{ rings: Ring[
     const f = feats.slice().sort((a: any, b: any) => Number(exact(b)) - Number(exact(a)) || gap(a) - gap(b))[0];
     const pr = f.properties || {};
     const building = String(pr.struct || "").toUpperCase() === "Y" || Number(pr.improvval) > 0;
-    return { rings: ringsFromGeoJSON(f.geometry), acres: Number(pr.gisacres) || undefined, source: "NC OneMap parcels", building, use: String(pr.parusedesc || "").replace(/\s+/g, " ").trim() };
+    return { rings: ringsFromGeoJSON(f.geometry), acres: Number(pr.gisacres) || undefined, source: "NC OneMap parcels", building, use: String(pr.parusedesc || "").replace(/\s+/g, " ").trim(), owner: pr };
   }
   if (st === "FL") {
     const co = flCountyNo(county);
@@ -272,6 +273,14 @@ export async function parcelStep(p: Record<string, any>): Promise<ParcelResult> 
   const fields: Record<string, any> = { Latitude: r6(c[1]), Longitude: r6(c[0]) };
   if (!(Number(p.Acres) > 0) && parcel.acres) fields.Acres = Math.round(parcel.acres * 100) / 100;
   else if (parcel.acres && Number(p.Acres) > 0 && Math.abs(parcel.acres - Number(p.Acres)) / Number(p.Acres) > 0.1) notes.push(`State map shows ${parcel.acres} acres (your list says ${p.Acres}).`);
+  if (parcel.owner) {
+    // Motivation signals from county tax records: out-of-state mailing address, heirs or estate, long-held.
+    const o = ownerSignals(parcel.owner);
+    const had: string[] = Array.isArray(p["Lead Signals"]) ? p["Lead Signals"] : [];
+    const add = o.signals.filter((s) => !had.includes(s));
+    if (add.length) fields["Lead Signals"] = [...had, ...add];
+    if (o.outOfState && o.mailing) notes.push(`Owner mails from out of state (${o.mailing}).`);
+  }
   if (parcel.building) notes.push(`County records show a building on this parcel${parcel.use ? ` (${parcel.use.toLowerCase()})` : ""}: check that it's vacant land.`);
   return { fields, shape: { rings, source: parcel.source, notes }, notes };
 }
