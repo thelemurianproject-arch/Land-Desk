@@ -9,6 +9,7 @@ import { loadPricing } from "../../lib/pricingload.mts";
 import { runStateScan, scanSettings } from "../../lib/scanrun.mts";
 import { SCAN_COUNTIES } from "../../lib/statescan.mts";
 import { factsParcel, factsLand, factsCandidates } from "../../lib/factsrun.mts";
+import { mergeOwners, planMerges } from "../../lib/ownermerge.mts";
 import { mergeConfig, valueBuyers, factsFrom } from "../../lib/valuation.mts";
 import { parcelStep, landStep, FACT_FIELDS, setByYou, sourceText } from "../../lib/landfacts.mts";
 import {
@@ -572,6 +573,13 @@ export default async (req: Request, context: Context) => {
       const r = step === "parcel" ? await factsParcel(id) : await factsLand(id);
       return json(r);
     }
+
+    // ===== Owner merging: one record per owner (same name and mailing address)
+    if (resource === "owners" && id === "duplicates" && method === "GET") {
+      const { plans, skipped } = planMerges(await list(T.owners, { fields: ["Owner Name", "Mailing Address", "Phone", "Email", "Contact Status", "DNC Status", "Skip Trace Status", "Opted Out", "Motivation Notes"], max: 20000 }));
+      return json({ groups: plans.length, repeats: plans.reduce((n, p) => n + p.drop.length, 0), skipped });
+    }
+    if (resource === "owners" && id === "merge" && method === "POST") return json(await mergeOwners());
 
     // ===== State records scan: vacant acreage with out-of-state or heir owners, from NC's statewide parcel map =====
     if (resource === "statescan" && method === "GET") {

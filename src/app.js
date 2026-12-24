@@ -1221,9 +1221,26 @@ async function ownersView() {
   };
   search.oninput = () => { ownersState.q = search.value; draw(); };
   draw();
+  // Repeat owner records (same name and mailing address): merged every night on their own, or now with one tap.
+  const dupBox = h("div");
+  api("owners/duplicates").then((d) => {
+    if (!d.repeats && !d.skipped?.length) return;
+    const out = h("div");
+    const btn = d.repeats ? h("button", { class: "btn primary", type: "button", onclick: async () => {
+      btn.disabled = true; btn.textContent = "Merging…";
+      try { const r = await api("owners/merge", { method: "POST" }); toast(`Merged ${r.merged} ${r.merged === 1 ? "owner" : "owners"}: ${r.removed} repeat ${r.removed === 1 ? "record" : "records"} removed.`); parcelsCache = null; ownersView(); }
+      catch (x) { out.replaceChildren(h("p", { class: "form-error" }, x.message)); btn.disabled = false; btn.textContent = "Merge them now"; }
+    } }, "Merge them now") : null;
+    dupBox.replaceChildren(h("div", { class: "card actioncard" },
+      d.repeats ? h("p", {}, `${d.groups} ${d.groups === 1 ? "owner has" : "owners have"} repeat records (${d.repeats} extra). Merging puts all their tracts on one record, so they're skip-traced and called once. This also happens on its own every night.`) : null,
+      d.skipped?.length ? h("details", { class: "notesfold" }, h("summary", {}, `${d.skipped.length} left for you to check`),
+        h("ul", { class: "small" }, d.skipped.map((x) => h("li", {}, `${niceName(x.name) || x.name}: ${x.why}`)))) : null,
+      btn, out));
+  }).catch(() => {});
   mount(shell("",
     h("a", { class: "back", href: "#/more" }, "‹ More"),
     h("div", { class: "pagehead" }, h("h1", {}, "Owners")),
+    dupBox,
     h("div", { class: "searchrow one" }, search), chips, action, list));
 }
 // One owner: who they are, one next step, details folded.

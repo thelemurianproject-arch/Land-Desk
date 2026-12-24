@@ -4,6 +4,7 @@ import type { Config } from "@netlify/functions";
 import { runStateScan, scanSettings } from "../../lib/scanrun.mts";
 import { loadPricing } from "../../lib/pricingload.mts";
 import { SCAN_COUNTIES } from "../../lib/statescan.mts";
+import { mergeOwners } from "../../lib/ownermerge.mts";
 
 export default async () => {
   // 10:05, 10:17, 10:29, 10:41, 10:53 UTC: Harnett, Johnston, Franklin, Pasco, Polk.
@@ -22,6 +23,7 @@ export default async () => {
       if (!x?.created) break;
     }
     console.log(`state-scan ${c.county}: ${added} added`);
+    if (Date.now() - started < 20000) { const m = await mergeOwners(); if (m.removed) console.log(`owner merge: ${m.removed} repeats removed`); }
   } catch (e: any) {
     console.error("state-scan:", e?.message);
   }

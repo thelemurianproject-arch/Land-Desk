@@ -129,6 +129,11 @@ export async function updateMany(table: string, rows: { id: string; fields: Reco
   }
 }
 
+// Delete many records, 10 per request (Airtable's limit).
+export async function removeMany(table: string, ids: string[]): Promise<void> {
+  for (let i = 0; i < ids.length; i += 10) await call(`${table}?${ids.slice(i, i + 10).map((id) => `records[]=${encodeURIComponent(id)}`).join("&")}`, { method: "DELETE" });
+}
+
 export async function remove(table: string, id: string): Promise<void> {
   await call(`${table}?records[]=${encodeURIComponent(id)}`, { method: "DELETE" });
 }

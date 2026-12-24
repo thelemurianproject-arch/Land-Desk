@@ -1,12 +1,20 @@
 // Every 10 minutes, looks up land facts for up to 3 new leads (about 18 an hour), so nobody has to tap "Look up from maps".
 import type { Config } from "@netlify/functions";
 import { factsCandidates, factsParcel, factsLand } from "../../lib/factsrun.mts";
+import { mergeOwners } from "../../lib/ownermerge.mts";
 
 async function one(id: string) {
   const a = await factsParcel(id);
   if (a.next === "land") await factsLand(id);
 }
 export default async () => {
+  // Once a day (the 3am Central run), merge repeat owner records: same name and mailing address.
+  const now = new Date();
+  if (now.getUTCHours() === 9 && now.getUTCMinutes() < 10) {
+    try { const m = await mergeOwners(); console.log(`owner merge: ${m.merged} owners, ${m.removed} repeats removed, ${m.skipped.length} left for you`); }
+    catch (e: any) { console.error("owner merge:", e?.message); }
+    return new Response("ok");
+  }
   try {
     const ids = (await factsCandidates()).slice(0, 3);
     const r = await Promise.allSettled(ids.map(one));

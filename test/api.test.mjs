@@ -1033,3 +1033,31 @@ test("land facts: Johnston PINs, wrong-parcel guard, and which leads get looked 
   assert.equal(needsFacts({ ...base, "Facts Source": "Auto 2026-12-24: NC OneMap parcels. State map shows 53.5 acres (your list says 60)." }, "2026-12-25"), false);
   assert.equal(needsFacts({ ...base, Status: "Dead / pass" }), false);
 });
+
+import { planMerges } from "../lib/ownermerge.mts";
+test("owner merging: same name and mailing address become one record; conflicts are left for a person", async () => {
+  const o = (id, f, t = "2026-12-24T10:00:00Z") => ({ id, createdTime: t, fields: f });
+  const { plans, skipped } = planMerges([
+    o("recA1", { "Owner Name": "BECKER SAND AND GRAVEL", "Mailing Address": "PO Box 1, Dunn, NC 28334", "Contact Status": "Not contacted" }, "2026-12-24T10:00:00Z"),
+    o("recA2", { "Owner Name": "Becker Sand and Gravel", "Mailing Address": "P.O. BOX 1 DUNN NC 28334", Email: "a@b.co" }, "2026-12-24T09:00:00Z"),
+    o("recA3", { "Owner Name": "BECKER SAND AND GRAVEL", "Mailing Address": "PO Box 1, Dunn, NC 28334", Phone: "(910) 555-0100", "DNC Status": "Clear" }, "2026-12-24T11:00:00Z"),
+    o("recB1", { "Owner Name": "SENTER FAMILY LLC", "Mailing Address": "1 A St" }), o("recB2", { "Owner Name": "SENTER FAMILY LLC", "Mailing Address": "9 Z Ave" }),
+    o("recC1", { "Owner Name": "PAT LEE", "Mailing Address": "5 Elm", Phone: "9105550001" }), o("recC2", { "Owner Name": "PAT LEE", "Mailing Address": "5 Elm", Phone: "9105550002" }),
+  ]);
+  assert.equal(plans.length, 1);
+  assert.equal(plans[0].keep.id, "recA3", "the record with a phone and a Do Not Call result is kept");
+  assert.deepEqual(plans[0].drop.map((d) => d.id).sort(), ["recA1", "recA2"]);
+  assert.equal(plans[0].fill.Email, "a@b.co", "useful details from the repeats are kept");
+  assert.equal(skipped.length, 1); assert.match(skipped[0].why, /phone numbers/);
+  // Through the API: tracts move to the kept owner and the repeats are deleted.
+  setUser({ id: "u2", email: "boss@example.com", roles: ["manager"] });
+  db.tblG2XwXNuby6fU8W = { recA1: { "Owner Name": "X CO", "Mailing Address": "1 Rd" }, recA2: { "Owner Name": "X Co.", "Mailing Address": "1 RD" } };
+  db.tbl95ljz29pzmCOYU = { recP1: { Owner: ["recA1"] }, recP2: { Owner: ["recA2"] } };
+  const d = await (await call("owners/duplicates")).json(); assert.equal(d.repeats, 1);
+  const r = await (await call("owners/merge", { method: "POST" })).json();
+  assert.equal(r.removed, 1); assert.equal(Object.keys(db.tblG2XwXNuby6fU8W).length, 1);
+  const kept = Object.keys(db.tblG2XwXNuby6fU8W)[0];
+  assert.deepEqual(db.tbl95ljz29pzmCOYU.recP1.Owner, [kept]); assert.deepEqual(db.tbl95ljz29pzmCOYU.recP2.Owner, [kept]);
+  setUser({ id: "u1", email: "c@example.com", roles: ["caller"] });
+  assert.equal((await call("owners/merge", { method: "POST" })).status, 403);
+});
