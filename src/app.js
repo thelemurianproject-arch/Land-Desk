@@ -783,12 +783,10 @@ async function outreachView() {
     h("button", { type: "button", class: outreachTab === "mail" ? "on" : "", onclick: () => { outreachTab = "mail"; draw(); } }, "Mail"),
     h("button", { type: "button", class: outreachTab === "texts" ? "on" : "", onclick: () => { outreachTab = "texts"; draw(); } }, "Texts", replies.items.length ? h("span", { class: "count" }, replies.items.length) : null));
   const how = h("div", { class: "card" }, h("h3", {}, "How mail works"),
-    h("div", { class: "timeline" },
-      h("div", {}, h("b", {}, "Letter"), h("span", {}, "right away")),
-      h("div", { class: "gap" }, "3 weeks"),
-      h("div", {}, h("b", {}, "Postcard"), h("span", {}, "reminder")),
-      h("div", { class: "gap" }, "3½ weeks"),
-      h("div", {}, h("b", {}, "Postcard"), h("span", {}, "last one"))),
+    h("ol", { class: "mailsteps" },
+      h("li", {}, h("b", {}, "Letter"), h("span", {}, "Right away")),
+      h("li", {}, h("b", {}, "Postcard reminder"), h("span", {}, "3 weeks later")),
+      h("li", {}, h("b", {}, "Last postcard"), h("span", {}, "3½ weeks after that"))),
     h("p", { class: "muted small" }, "Goes to owners whose lead is Ready to contact or Contacted and who have a mailing address. Owners on Do Not Call still get mail. It stops when they're interested or not interested, or when you tick No Mail on the owner."));
   const drawMail = () => {
     const out = h("div");
@@ -1033,7 +1031,7 @@ function importView() {
   mount(shell("",
     h("a", { class: "back", href: "#/more" }, "‹ More"),
     h("div", { class: "pagehead" }, h("h1", {}, "Upload a list")),
-    h("ol", { class: "steps" }, h("li", { class: "on" }, "Choose a file"), h("li", {}, "Check"), h("li", {}, "Add")),
+    h("ol", { class: "mailsteps" }, h("li", { class: "on" }, "Choose a file"), h("li", {}, "Check"), h("li", {}, "Add")),
     pick, err, stage,
     h("details", { class: "notesfold tips" }, h("summary", {}, "How do I get a CSV?"),
       h("p", {}, "In Excel or Google Sheets, open your list and choose File → Save As (or Download) → CSV. Keep the first row as the column names. Leads already in your list (same county and parcel ID) are skipped, so uploading the same file twice is safe."))));
