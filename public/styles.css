@@ -320,3 +320,5 @@ textarea { margin-bottom: 0.75rem; }
 .searchrow.one { grid-template-columns: 1fr; }
 .actioncard p { margin-top: 0; }
 .actioncard .btn.big { margin-top: 0.25rem; }
+.fitrow { display: grid; grid-template-columns: 1fr auto; gap: 0.5rem; align-items: center; }
+select.small { width: auto; padding: 0.4rem; font-size: 0.85rem; }

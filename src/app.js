@@ -72,7 +72,7 @@ const TABS = {
   manager: [["#/today", "Today", "☀"], ["#/leads", "Leads", "▦"], ["#/queue", "Calls", "☎"], ["#/more", "More", "☰"]],
   caller: [["#/queue", "Calls", "☎"], ["#/scripts", "Script", "✎"]],
 };
-const MORE_PATHS = ["more", "owners", "owner", "buyers", "outreach", "sources", "users", "account", "numbers", "import", "skiptrace", "hot", "new", "scripts"];
+const MORE_PATHS = ["more", "owners", "owner", "buyer", "buyers", "outreach", "sources", "users", "account", "numbers", "import", "skiptrace", "hot", "new", "scripts"];
 function nav() {
   const here = (location.hash.replace(/^#\//, "").split("?")[0].split("/")[0]) || "";
   const tabs = TABS[S.role === "manager" ? "manager" : "caller"];
@@ -307,7 +307,7 @@ async function todayView() {
   const scan = log?.records?.[0]; const pullsLeft = scan && !scan.fields["Manual Pulls Done"] ? Number(scan.fields["Sources Needing Manual Pull"]) || 0 : 0;
   const findPhones = cand?.parcelIds?.length || 0;
   const items = [];
-  if (hot) items.push(todo({ tone: "gold", count: hot, title: hot === 1 ? "Interested owner to call back" : "Interested owners to call back", sub: "Call within one business day", href: "#/hot" }));
+  if (hot) items.push(todo({ tone: "gold", count: hot, title: hot === 1 ? "Interested owner to call back" : "Interested owners to call back", sub: "Call within one business day", href: "#/leads?f=interested" }));
   if (st?.waiting) {
     let armed = false;
     const card = todo({ tone: "green", count: st.waiting, title: st.waiting === 1 ? "Clean number waiting for your OK" : "Clean numbers waiting for your OK", sub: "Passed every Do Not Call check. Tap to approve.", action: async () => {
@@ -341,7 +341,7 @@ function moreView() {
   mount(shell("More",
     h("div", { class: "morelist" },
       row("#/import", "⇪", "Upload a list", "Add leads from a spreadsheet"),
-      row("#/hot", "★", "Interested owners", "Leads your callers sent you")),
+      row("#/leads?f=interested", "★", "Interested owners", "Leads your callers sent you")),
     h("div", { class: "morelist" },
       row("#/owners", "👤", "Owners and phone numbers", "Find numbers, Do Not Call, approvals"),
       row("#/buyers", "🤝", "Buyers", "Who buys what, and matches"),
@@ -1046,26 +1046,116 @@ async function ownerView(id) {
     h("div", { class: "folds" }, h("details", { class: "fold" }, h("summary", {}, h("b", {}, "Edit owner"), h("span", {}, [f["Owner Type"], f["Contact Status"]].filter(Boolean).join(" · ") || "Edit")), ownerCard(o, () => ownerView(id), firstLead)))));
 }
 
+// ---------- Buyers: who buys what, and which leads fit them
+const BUYER_FORM = "https://airtable.com/apptT4OjXUHnRmbNy/pagoocwLbDGlWYhGd/form";
+const isTemplate = (b) => /^TEMPLATE/i.test(b.fields["Buyer Name"] || "");
+function buyBox(f) {
+  const acres = f["Min Acres"] || f["Max Acres"] ? `${fmtNum(f["Min Acres"] || 0)}–${f["Max Acres"] ? fmtNum(f["Max Acres"]) : "any"} acres` : "Any size";
+  const where = String(f["Target States / Counties"] || "").split(/[\n,;]+/).map((x) => x.trim()).filter(Boolean).slice(0, 3).join(", ");
+  const price = f["Max Price per Acre"] ? `up to ${fmtMoney(f["Max Price per Acre"])} an acre` : "";
+  return [acres, where, price].filter(Boolean).join(" · ");
+}
+function mustHaves(f) {
+  return [f["Requires Legal Road Access"] && "Road access", f["Requires Utilities Nearby"] && "Utilities", f["Requires Buildable / Perc OK"] && "Buildable",
+    f["Requires Subdividable"] && "Subdividable", f["Excludes Flood Zone"] && "No flood zone", f["Wants Forest / Timber"] && "Forest"].filter(Boolean);
+}
+// Does this lead fit this buyer? Missing facts don't rule a lead out.
+function fits(b, p) {
+  const B = b.fields, P = p.fields;
+  if (CLOSED.includes(P.Status)) return false;
+  const ac = Number(P.Acres) || 0;
+  if (ac && B["Min Acres"] && ac < B["Min Acres"]) return false;
+  if (ac && B["Max Acres"] && ac > B["Max Acres"]) return false;
+  if (B["Max Price per Acre"] && P["Offer Price per Acre"] && P["Offer Price per Acre"] > B["Max Price per Acre"]) return false;
+  const where = String(B["Target States / Counties"] || "").toLowerCase();
+  if (where && !(P.County && where.includes(String(P.County).toLowerCase())) && !(P.State && new RegExp(`\\b${String(P.State).toLowerCase()}\\b`).test(where))) return false;
+  if (B["Excludes Flood Zone"] && P["Flood Zone"]) return false;
+  return true;
+}
+let buyersState = { f: "active" };
 async function buyersView() {
-  mount(shell("Buyers & matches", loading()));
-  let buyers, matches, parcels;
-  try { [buyers, matches, parcels] = await Promise.all([api("buyers").then((d) => d.records), api("matches").then((d) => d.records), loadParcels()]); }
-  catch (e) { return mount(shell("Buyers & matches", errorBox(e))); }
-  const byType = {}; for (const b of buyers) (byType[b.fields["Buyer Type"] || "Other"] ||= []).push(b);
-  const pSel = h("select", {}, h("option", { value: "" }, "Pick a parcel"), parcels.map((p) => h("option", { value: p.id }, p.fields["Parcel Label"] || p.id)));
-  const bSel = h("select", {}, h("option", { value: "" }, "Pick a buyer"), buyers.map((b) => h("option", { value: b.id }, `${b.fields["Buyer Name"]} (${b.fields["Buyer Type"] || ""})`)));
-  const err = h("div", { class: "form-error" });
-  mount(shell("Buyers & matches",
-    h("div", { class: "card" }, h("h3", {}, "Match a parcel to a buyer"), h("div", { class: "filters" }, pSel, bSel,
-      h("button", { class: "btn primary", onclick: async () => { try { await api("matches", { method: "POST", body: { parcelId: pSel.value, buyerId: bSel.value } }); toast("Match created."); buyersView(); } catch (x) { err.textContent = x.message; } } }, "Create match")), err),
-    h("div", { class: "card" }, h("h3", {}, "Matches"), matches.length ? h("div", { class: "tablewrap" }, h("table", {},
-      h("thead", {}, h("tr", {}, ["Match", "Fit", "Status"].map((c) => h("th", {}, c)))),
-      h("tbody", {}, matches.map((m) => h("tr", {}, h("td", {}, m.fields.Match || ""), h("td", {}, m.fields["Size/Price Fit"] || ""),
-        h("td", {}, h("select", { onchange: async (e) => { await api(`matches/${m.id}`, { method: "PATCH", body: { "Match Status": e.target.value } }); toast("Updated."); } },
-          ["Candidate", "Sent to buyer", "Interested", "Passed", "Assigned"].map((s) => h("option", { value: s, selected: m.fields["Match Status"] === s ? true : null }, s))))))))) : h("p", { class: "muted" }, "No matches yet.")),
-    Object.entries(byType).map(([type, list]) => h("div", { class: "card" }, h("h3", {}, type),
-      h("ul", {}, list.map((b) => h("li", {}, h("b", {}, b.fields["Buyer Name"]), ` · ${fmtNum(b.fields["Min Acres"])}-${b.fields["Max Acres"] ? fmtNum(b.fields["Max Acres"]) : "any"} acres`,
-        b.fields["Max Price per Acre"] ? ` · max ${fmtMoney(b.fields["Max Price per Acre"])}/acre` : "", b.fields["Buy Box Notes"] ? h("div", { class: "muted small" }, b.fields["Buy Box Notes"]) : null)))))));
+  mount(shell("", loading()));
+  let buyers, parcels;
+  try { [buyers, parcels] = await Promise.all([api("buyers").then((d) => d.records), loadParcels()]); }
+  catch (e) { return mount(shell("Buyers", errorBox(e))); }
+  const real = buyers.filter((b) => !isTemplate(b));
+  const FILTERS = [["active", "Active", (b) => b.fields.Active], ["new", "New sign-ups", (b) => !b.fields.Active], ["all", "All", () => true]];
+  if (!real.some((b) => b.fields.Active) && real.length) buyersState.f = "new";
+  const chips = h("div", { class: "chiprow" }); const list = h("div", { class: "leadlist" });
+  const draw = () => {
+    chips.replaceChildren(...FILTERS.map(([k, label, t]) => h("button", { type: "button", class: "chipbtn" + (buyersState.f === k ? " on" : ""), onclick: () => { buyersState.f = k; draw(); } }, label, h("span", {}, real.filter(t).length))));
+    const R = real.filter(FILTERS.find(([k]) => k === buyersState.f)[2]);
+    list.replaceChildren(...(R.length ? R.map((b) => {
+      const f = b.fields; const n = parcels.filter((p) => fits(b, p)).length;
+      return h("a", { class: "leadcard", href: `#/buyer/${b.id}` },
+        h("div", { class: "lc1" }, h("b", {}, f["Buyer Name"] || "Buyer"), h("span", { class: `badge ${f.Active ? "green" : "gold"}` }, f.Active ? (n ? `${n} ${n === 1 ? "lead fits" : "leads fit"}` : "Active") : "New: check and turn on")),
+        h("div", { class: "lc2" }, buyBox(f)),
+        h("div", { class: "lc3" }, [f["Buyer Type"], ...mustHaves(f)].filter(Boolean).join(" · ") || " "));
+    }) : [h("div", { class: "card empty" }, buyersState.f === "new" ? "No new sign-ups." : real.length ? "No active buyers yet. Turn on a new sign-up." : "No buyers yet. Share your sign-up form with investors.")]));
+  };
+  draw();
+  const share = h("button", { class: "btn wide", type: "button", onclick: async () => {
+    try { await navigator.clipboard.writeText(BUYER_FORM); toast("Sign-up link copied. Paste it to investors."); } catch { window.open(BUYER_FORM, "_blank"); }
+  } }, "Copy buyer sign-up link");
+  mount(shell("",
+    h("a", { class: "back", href: "#/more" }, "‹ More"),
+    h("div", { class: "pagehead" }, h("h1", {}, "Buyers"), h("a", { class: "btn primary round", href: "#/buyer/new" }, "+ Add")),
+    chips, list,
+    h("div", { class: "card actioncard" }, h("p", {}, "Investors can add themselves. Send them your sign-up link; new sign-ups show up here, off until you turn them on."), share)));
+}
+const BUYER_FIELDS = [["Buyer Name", "text"], ["Buyer Type", "select"], ["Email", "email"], ["Phone", "tel"], ["Target States / Counties", "textarea"], ["Min Acres", "number"], ["Max Acres", "number"], ["Max Price per Acre", "number"],
+  ["Requires Legal Road Access", "check"], ["Requires Utilities Nearby", "check"], ["Requires Buildable / Perc OK", "check"], ["Requires Subdividable", "check"], ["Excludes Flood Zone", "check"], ["Wants Forest / Timber", "check"], ["Preferred Zoning", "text"], ["Buy Box Notes", "textarea"], ["Active", "check"]];
+OPTS["Buyer Type"] = ["RV park / campground", "Residential subdivider", "Recreational / hunting", "Timber / forestry", "Builder", "Land investor", "Conservation", "Other"];
+async function buyerView(id) {
+  mount(shell("", loading()));
+  const isNew = id === "new";
+  let buyers = [], matches = [], parcels = [];
+  try { [buyers, matches, parcels] = await Promise.all([isNew ? [] : api("buyers").then((d) => d.records), isNew ? [] : api("matches").then((d) => d.records), loadParcels()]); }
+  catch (e) { return mount(shell("Buyer", errorBox(e))); }
+  const b = isNew ? { id: "", fields: { Active: true } } : buyers.find((x) => x.id === id);
+  if (!b) return mount(shell("Buyer", h("div", { class: "card empty" }, "Buyer not found.")));
+  const f = b.fields;
+  const err = h("p", { class: "form-error" });
+  const form = h("form", { onsubmit: async (e) => {
+    e.preventDefault(); err.textContent = "";
+    const body = readForm(form, BUYER_FIELDS);
+    if (!body["Buyer Name"]) return (err.textContent = "Type the buyer's name.");
+    try {
+      const r = isNew ? await api("buyers", { method: "POST", body }) : await api(`buyers/${id}`, { method: "PATCH", body });
+      toast("Saved."); location.hash = `#/buyer/${isNew ? r.record.id : id}`; if (!isNew) buyerView(id);
+    } catch (x) { err.textContent = x.message; }
+  } }, h("div", { class: "formgrid" }, BUYER_FIELDS.map(([name, type]) => h("label", { class: type === "textarea" ? "wide" : "" }, h("span", {}, name), input(name, type, f[name])))),
+    h("button", { class: "btn primary", type: "submit" }, isNew ? "Add buyer" : "Save"), err);
+  if (isNew) return mount(shell("", h("a", { class: "back", href: "#/buyers" }, "‹ Buyers"), h("div", { class: "pagehead" }, h("h1", {}, "Add a buyer")), h("div", { class: "card" }, form)));
+  const mine = matches.filter((m) => arr(m.fields.Buyer).includes(id));
+  const sentIds = new Set(mine.flatMap((m) => arr(m.fields.Parcel)));
+  // Deals you can actually assign come first: under contract, then negotiating, then interested.
+  const rank = (p) => ({ "Under contract": 0, Negotiating: 1 }[p.fields.Status] ?? (p.fields["Last Call Outcome"] === "Interested - send to manager" ? 2 : 3));
+  const fitting = parcels.filter((p) => fits(b, p) && !sentIds.has(p.id)).sort((x, y) => rank(x) - rank(y) || (Number(y.fields.Acres) || 0) - (Number(x.fields.Acres) || 0));
+  const byId = Object.fromEntries(parcels.map((p) => [p.id, p]));
+  const sendBtn = (p) => h("button", { class: "btn small", type: "button", onclick: async (e) => {
+    e.preventDefault(); e.stopPropagation(); e.currentTarget.disabled = true;
+    try { const r = await api("matches", { method: "POST", body: { parcelId: p.id, buyerId: id } }); await api(`matches/${r.record.id}`, { method: "PATCH", body: { "Match Status": "Sent to buyer", "Date Sent": new Date().toISOString().slice(0, 10) } }); toast("Marked as sent."); buyerView(id); }
+    catch (x) { toast(x.message, "bad"); e.currentTarget.disabled = false; }
+  } }, "Mark sent");
+  mount(shell("",
+    h("a", { class: "back", href: "#/buyers" }, "‹ Buyers"),
+    h("div", { class: "leadhead" }, h("h1", {}, f["Buyer Name"] || "Buyer"), h("p", {}, buyBox(f), " ", h("span", { class: `badge ${f.Active ? "green" : "gold"}` }, f.Active ? "Active" : "Off"))),
+    h("div", { class: "card ownerbox" },
+      mustHaves(f).length ? h("div", { class: "small" }, h("b", {}, "Must have: "), mustHaves(f).join(", ")) : null,
+      f["Buy Box Notes"] ? h("div", { class: "small muted" }, f["Buy Box Notes"]) : null,
+      h("div", { class: "row2" },
+        f.Phone ? h("a", { class: "btn", href: `tel:${String(f.Phone).replace(/[^\d+]/g, "")}` }, "Call") : null,
+        f.Email ? h("a", { class: "btn", href: `mailto:${f.Email}` }, "Email") : null),
+      !f.Active ? h("button", { class: "btn primary wide big", type: "button", onclick: async () => { await api(`buyers/${id}`, { method: "PATCH", body: { Active: true } }); toast("Turned on."); buyerView(id); } }, "Looks real: turn on") : null),
+    h("h2", { class: "section" }, `Leads that fit (${fitting.length})`),
+    h("div", { class: "leadlist" }, fitting.length ? fitting.slice(0, 30).map((p) => h("div", { class: "fitrow" }, leadCard(p), sendBtn(p))) : h("div", { class: "card empty" }, "No leads fit this buy box right now.")),
+    mine.length ? [h("h2", { class: "section" }, "Already sent"),
+      h("div", { class: "leadlist" }, mine.map((m) => { const p = byId[arr(m.fields.Parcel)[0]]; return h("div", { class: "fitrow" }, p ? leadCard(p) : h("div", { class: "leadcard" }, m.fields.Match || "Lead"),
+        h("select", { class: "small", onchange: async (e) => { await api(`matches/${m.id}`, { method: "PATCH", body: { "Match Status": e.target.value } }); toast("Updated."); } },
+          ["Candidate", "Sent to buyer", "Interested", "Passed", "Assigned"].map((st) => h("option", { value: st, selected: m.fields["Match Status"] === st ? true : null }, st === "Candidate" ? "Not sent yet" : st)))); }))] : null,
+    h("h2", { class: "section" }, "Details"),
+    h("div", { class: "folds" }, h("details", { class: "fold" }, h("summary", {}, h("b", {}, "Edit buy box"), h("span", {}, f["Buyer Type"] || "Edit")), form))));
 }
 
 async function sourcesView() {
@@ -1176,7 +1266,8 @@ async function route() {
     case "skiptrace": location.hash = "#/owners?f=check"; return;
     case "owner": return manager && id ? ownerView(id) : queueView();
     case "outreach": return manager ? outreachView() : queueView();
-    case "hot": return manager ? hotView() : queueView();
+    case "hot": location.hash = "#/leads?f=interested"; return;
+    case "buyer": return manager && id ? buyerView(id) : queueView();
     case "owners": return manager ? ownersView() : queueView();
     case "buyers": return manager ? buyersView() : queueView();
     case "sources": return manager ? sourcesView() : queueView();
