@@ -426,3 +426,41 @@ details.login > summary .lc3 { font-weight: 400; }
 .mailsteps li:last-child { border-bottom: 0; }
 .mailsteps li::before { content: counter(st); grid-row: span 2; width: 2rem; height: 2rem; border-radius: 50%; background: var(--sand-2); color: var(--forest); font-weight: 700; display: grid; place-items: center; }
 .mailsteps li span { color: var(--muted); font-size: 0.9rem; }
+
+/* ---------- Pricing */
+.unitfield { display: grid; gap: .3rem; margin: 0 0 .75rem; }
+.unitfield > span:first-child { font-weight: 600; font-size: .92rem; }
+.unitbox { display: flex; align-items: center; border: 1px solid var(--line); border-radius: 12px; background: var(--sand-1, #faf6ec); overflow: hidden; }
+.unitbox input { border: 0 !important; background: transparent !important; flex: 1; min-width: 0; margin: 0 !important; box-shadow: none !important; }
+.unitbox i { font-style: normal; color: var(--muted); padding: 0 .7rem; white-space: nowrap; font-size: .9rem; }
+.receipt { background: var(--sand-2); border-radius: 12px; padding: .75rem .9rem; margin: .25rem 0 1rem; }
+.receipt .muted { margin: 0 0 .4rem; }
+.rline { display: flex; justify-content: space-between; gap: 1rem; padding: .3rem 0; font-size: .95rem; }
+.rline span { color: var(--muted); }
+.rline.strong { border-top: 1px solid var(--line); margin-top: .2rem; padding-top: .5rem; }
+.rline.strong span { color: inherit; font-weight: 600; }
+.chiprow.areas { display: flex; gap: .4rem; overflow-x: auto; padding: .1rem 0 .6rem; margin: 0 0 .25rem; scrollbar-width: none; }
+.chiprow.areas .chip { flex: 0 0 auto; white-space: nowrap; }
+.chip.add { border-style: dashed; }
+.ladder { border-top: 1px solid var(--line); }
+.ladderrow { display: flex; justify-content: space-between; align-items: center; gap: .75rem; padding: .55rem 0; border-bottom: 1px solid var(--line); min-height: 3rem; flex-wrap: wrap; }
+.ladderrow .band { font-weight: 600; }
+.ratebtn { background: none; border: 0; padding: .35rem .6rem; border-radius: 10px; cursor: pointer; font: inherit; color: var(--forest); text-align: right; }
+.ratebtn:hover, .ratebtn:focus-visible { background: var(--sand-2); }
+.ratebtn b { font-size: 1.1rem; }
+.ratebtn span { color: var(--muted); font-size: .85rem; margin-left: .15rem; }
+.editprice { display: flex; align-items: center; gap: .5rem; flex-wrap: wrap; }
+.editprice .unitbox { width: 9rem; }
+.formgrid.three { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.buyerrows { border-top: 1px solid var(--line); margin: .5rem 0 1rem; }
+.buyerrow { border-bottom: 1px solid var(--line); }
+.buyerrow > summary { display: flex; align-items: center; gap: .75rem; padding: .7rem 0; cursor: pointer; list-style: none; }
+.buyerrow > summary::-webkit-details-marker { display: none; }
+.buyerrow .bi { width: 2.2rem; height: 2.2rem; border-radius: 10px; background: var(--sand-2); display: grid; place-items: center; flex: 0 0 auto; font-weight: 700; color: var(--forest); }
+.buyerrow .bn { flex: 1; font-weight: 600; }
+.buyerrow[open] .tdgo { transform: rotate(90deg); }
+.buyerrow .tdgo { transition: transform .15s; }
+.buyerrow .bb { padding: 0 0 .8rem 2.95rem; }
+.buyerrow.static .bb { display: block; }
+.buyerrow.static > summary { cursor: default; }
+.buyerrow .bh { color: var(--muted); font-size: .9rem; white-space: nowrap; }

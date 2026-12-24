@@ -1376,83 +1376,151 @@ async function buyerView(id) {
     h("div", { class: "folds" }, h("details", { class: "fold" }, h("summary", {}, h("b", {}, "Edit buy box"), h("span", {}, f["Buyer Type"] || "Edit")), form))));
 }
 
+// ---------- Pricing: three questions, one card each.
+// 1. What do you offer?  2. What is land worth per acre, by county and size?  3. What can each kind of buyer pay?
+let pricingCounty = null;
+const BUYER_ROWS = [
+  { key: "margins", icon: "%", name: "Investor margins", how: "Profit and resale costs that subdividers, builders and flippers build in.",
+    fields: [["profitPct", "Investor profit", "%", 1], ["sellCostPct", "Resale costs (commissions, closing, holding)", "%", 1]] },
+  { key: "splitter", icon: "🏘", name: "Subdivider", how: "Splits a big tract into lots and sells each one. Pays what the lots will sell for, less costs and profit.",
+    fields: [["splitCostPerLot", "Cost to make each new lot (survey, perc, driveway)", "$", 500]] },
+  { key: "builder", icon: "🏠", name: "Homebuilder", how: "Builds new houses. Pays about 3% of a new home's price per lot. Needs public sewer.",
+    county: ["homePrice", "New home price", "$", 5000] },
+  { key: "rv", icon: "🚐", name: "RV park builder", how: "Pays per campsite the land can hold. Wants paved road access and a busy road or water.",
+    fields: [["rvLandPerSite", "Land value per RV site", "$", 100]] },
+  { key: "mh", icon: "🏡", name: "Mobile-home park", how: "Pays per home site. Needs public water and sewer.",
+    fields: [["mhLandPerSite", "Land value per home site", "$", 100]] },
+  { key: "timber", icon: "🌲", name: "Timber buyer", how: "Pays for bare land plus the standing timber on it. 20+ acres.",
+    fields: [["timber.Mature timber", "Mature timber", "$/acre", 100], ["timber.Mixed", "Mixed woods", "$/acre", 100], ["timber.Young timber", "Young timber", "$/acre", 100]] },
+  { key: "hunting", icon: "🦌", name: "Hunting buyer", how: "Pays per acre for recreation land; more for good cover and water. 10+ acres.",
+    county: ["rec", "Hunting land", "$/acre", 100] },
+  { key: "solar", icon: "☀", name: "Solar developer", how: "Leases open land near power lines and substations.",
+    fields: [["solarLease", "Yearly lease", "$/acre", 10]] },
+  { key: "others", icon: "•", name: "Farmers, neighbors, flippers, conservation", how: "Valued from your price per acre and the land facts. Nothing to set here.", fields: [] },
+  { key: "safety", icon: "🛡", name: "Your safety margin", how: "Knocked off the best buyer's price before your fee, to get the walk-away number.",
+    fields: [["roomForError", "Room for error", "%", 1]] },
+];
 function buyerMathCard(m) {
-  const inputs = {}; const err = h("p", { class: "form-error" });
-  const fld = (path, label, step = 1) => {
-    const val = path.reduce((o, k) => o?.[k], m);
-    const inp = h("input", { type: "number", min: 0, step, value: val ?? "" }); inputs[path.join(".")] = [path, inp];
-    return h("label", {}, h("span", {}, label), inp);
+  const inputs = []; const err = h("p", { class: "form-error" });
+  const get = (path) => path.split(".").reduce((o, k) => o?.[k], m);
+  const field = (path, label, unit, step) => {
+    const inp = h("input", { type: "number", min: 0, step, value: get(path) ?? "", inputmode: "decimal" });
+    inputs.push([path, inp]);
+    return h("label", { class: "unitfield" }, h("span", {}, label), h("span", { class: "unitbox" }, unit.startsWith("$") ? h("i", {}, "$") : null, inp, unit !== "$" ? h("i", {}, unit.replace(/^\$/, "")) : null));
   };
   const counties = Object.keys(m.counties || {});
-  return h("details", { class: "card fold buyermath" }, h("summary", {}, h("b", {}, "Buyer math"), h("span", {}, `Walk-away = best buyer less ${m.roomForError}% and your fee`)),
-    h("p", { class: "muted small" }, "Each lead is valued for subdividers, homebuilders, RV and mobile-home parks, timber and hunting buyers, solar, farmers, neighbors, flippers and conservation buyers. These numbers drive that math."),
-    h("div", { class: "formgrid" },
-      fld(["roomForError"], "Room for error (%)"), fld(["profitPct"], "Investor profit (%)"),
-      fld(["sellCostPct"], "Resale costs (%)"), fld(["splitCostPerLot"], "Cost per new lot ($)", 500),
-      fld(["timber", "Mature timber"], "Mature timber ($/acre)", 100), fld(["timber", "Mixed"], "Mixed woods timber ($/acre)", 100),
-      fld(["timber", "Young timber"], "Young timber ($/acre)", 100), fld(["rvLandPerSite"], "RV park land per site ($)", 100),
-      fld(["mhLandPerSite"], "Mobile-home land per site ($)", 100), fld(["solarLease"], "Solar lease ($/acre/yr)", 10)),
-    h("h4", {}, "By county"),
-    h("div", { class: "formgrid" }, counties.flatMap((c) => [fld(["counties", c, "homePrice"], `${c}: new home price ($)`, 5000), fld(["counties", c, "rec"], `${c}: hunting land ($/acre)`, 100)])),
+  const rows = BUYER_ROWS.map((r) => {
+    const body = [h("p", { class: "muted small" }, r.how)];
+    (r.fields || []).forEach(([p, l, u, st]) => body.push(field(p, l, u, st)));
+    if (r.county) { const [k, l, u, st] = r.county; counties.forEach((c) => body.push(field(`counties.${c}.${k}`, `${l} · ${c}`, u, st))); }
+    const hasFields = (r.fields || []).length || r.county;
+    // The number that matters most, shown on the row so you can scan without opening it.
+    const fmtU = (v, u) => v == null ? "" : u === "%" ? `${v}%` : u === "$" ? fmtMoney(v) : `${fmtMoney(v)}${u.replace(/^\$/, "")}`;
+    const hint = r.key === "timber" ? `${fmtMoney(get("timber.Young timber"))}–${fmtMoney(get("timber.Mature timber"))}/acre` : r.fields?.length ? fmtU(get(r.fields[0][0]), r.fields[0][2]) + (r.key === "splitter" ? " a lot" : r.key === "rv" || r.key === "mh" ? " a site" : r.key === "solar" ? " a year" : "")
+      : r.county ? `${counties.length} counties` : "";
+    return h("details", { class: "buyerrow" + (hasFields ? "" : " static"), open: hasFields ? null : true },
+      h("summary", {}, h("span", { class: "bi", "aria-hidden": "true" }, r.icon), h("span", { class: "bn" }, r.name), hint ? h("span", { class: "bh" }, hint) : null, hasFields ? h("span", { class: "tdgo", "aria-hidden": "true" }, "›") : null),
+      h("div", { class: "bb" }, ...body));
+  });
+  return h("div", { class: "card" },
+    h("h3", {}, "What each buyer can pay"),
+    h("p", { class: "muted small" }, "Every lead is valued for each kind of buyer below. The one who pays most sets your walk-away number. Tap a buyer to change how they're figured."),
+    h("div", { class: "buyerrows" }, rows),
     h("button", { class: "btn primary", type: "button", onclick: async () => {
       err.textContent = ""; const out = JSON.parse(JSON.stringify(m));
-      for (const [path, inp] of Object.values(inputs)) { if (inp.value === "") continue; let o = out; path.slice(0, -1).forEach((k) => { o[k] = o[k] || {}; o = o[k]; }); o[path[path.length - 1]] = Number(inp.value); }
-      try { await api("pricing/model", { method: "POST", body: out }); toast("Saved. Tap Recalculate all leads to apply it."); pricingView(); } catch (x) { err.textContent = x.message; }
-    } }, "Save"), err);
+      for (const [path, inp] of inputs) { if (inp.value === "") continue; const ks = path.split("."); let o = out; ks.slice(0, -1).forEach((k) => { o[k] = o[k] || {}; o = o[k]; }); o[ks[ks.length - 1]] = Number(inp.value); }
+      try { await api("pricing/model", { method: "POST", body: out }); toast("Saved. Reprice your leads below to apply it."); pricingView(); } catch (x) { err.textContent = x.message; }
+    } }, "Save buyer settings"), err);
 }
 
-// ---------- Pricing: price per acre by county and size, your offer percentage
+const bandName = (lo, hi) => { lo = Number(lo) || 0; return hi == null || hi === "" ? `${fmtNum(lo)}+ acres` : lo === 0 ? `Under ${fmtNum(hi)} ${Number(hi) === 1 ? "acre" : "acres"}` : `${fmtNum(lo)}–${fmtNum(hi)} acres`; };
+function rateLadder(list, county, state) {
+  const rows = list.slice().sort((a, b) => (Number(a["Min Acres"]) || 0) - (Number(b["Min Acres"]) || 0)).map((r) => {
+    const price = h("button", { class: "ratebtn", type: "button" }, h("b", {}, fmtMoney(r["Price per Acre"])), h("span", {}, "/acre"));
+    const row = h("div", { class: "ladderrow" }, h("span", { class: "band" }, bandName(r["Min Acres"], r["Max Acres"])), price);
+    price.onclick = () => {
+      const inp = h("input", { type: "number", min: 1, step: 100, value: r["Price per Acre"], inputmode: "numeric" });
+      let armed = false;
+      const save = h("button", { class: "btn primary", type: "button", onclick: async () => { try { await api(`pricing/rates/${r.id}`, { method: "PATCH", body: { "Price per Acre": Number(inp.value) } }); toast("Saved."); pricingView(); } catch (x) { toast(x.message); } } }, "Save");
+      const del = h("button", { class: "link quiet", type: "button", onclick: async (e) => { if (!armed) { armed = true; e.currentTarget.textContent = "Tap again to delete"; return; } await api(`pricing/rates/${r.id}`, { method: "DELETE" }); toast("Size range deleted."); pricingView(); } }, "Delete");
+      row.replaceChildren(h("span", { class: "band" }, bandName(r["Min Acres"], r["Max Acres"])), h("span", { class: "editprice" }, h("span", { class: "unitbox" }, h("i", {}, "$"), inp), save, del));
+      inp.focus(); inp.select();
+    };
+    return row;
+  });
+  const f = { min: h("input", { type: "number", min: 0, placeholder: "0", inputmode: "numeric" }), max: h("input", { type: "number", min: 0, placeholder: "No limit", inputmode: "numeric" }), price: h("input", { type: "number", min: 0, placeholder: "8000", inputmode: "numeric" }) };
+  const err = h("p", { class: "form-error" });
+  const add = h("details", { class: "notesfold addrate" }, h("summary", {}, "+ Add a size range"),
+    h("div", { class: "formgrid three" }, h("label", {}, h("span", {}, "From (acres)"), f.min), h("label", {}, h("span", {}, "To (acres)"), f.max), h("label", {}, h("span", {}, "$ per acre"), f.price)),
+    h("button", { class: "btn primary", type: "button", onclick: async () => {
+      err.textContent = "";
+      try { await api("pricing/rates", { method: "POST", body: { County: county || "", State: state, "Min Acres": f.min.value, "Max Acres": f.max.value, "Price per Acre": f.price.value } }); toast("Added."); pricingView(); }
+      catch (x) { err.textContent = x.message; }
+    } }, "Add"), err);
+  return [h("div", { class: "ladder" }, rows.length ? rows : h("p", { class: "muted" }, "No prices yet for this area.")), add];
+}
+
 async function pricingView(note) {
   mount(shell("", loading()));
   let data; try { data = await api("pricing"); } catch (e) { return mount(shell("Pricing", errorBox(e))); }
   const { rates, settings, model } = data;
-  const pct = h("input", { type: "number", min: 0, max: 100, step: 1, value: settings.offerPct || "", placeholder: "e.g. 40" });
-  const fee = h("input", { type: "number", min: 0, step: 500, value: settings.fee || "", placeholder: "e.g. 10000" });
-  const example = h("p", { class: "muted small" });
-  const ex = () => {
-    const r = rates[0]; const per = r ? Number(r["Price per Acre"]) : 4000; const ac = r ? Math.max(Number(r["Min Acres"]) || 0, 50) : 50;
-    const market = Math.round((ac * per) / 100) * 100; const offer = Math.round((market * (Number(pct.value) || 0)) / 100 / 100) * 100;
-    example.textContent = Number(pct.value) ? `Example: ${ac} acres at ${fmtMoney(per)} an acre is worth about ${fmtMoney(market)}, so the offer is ${fmtMoney(offer)}.` : "Set a percentage to have offers filled in.";
+
+  // 1. Your offer
+  const pct = h("input", { type: "number", min: 0, max: 100, step: 1, value: settings.offerPct || "", placeholder: "50", inputmode: "numeric" });
+  const fee = h("input", { type: "number", min: 0, step: 500, value: settings.fee || "", placeholder: "15000", inputmode: "numeric" });
+  const feeMin = h("input", { type: "number", min: 0, step: 500, value: settings.feeMin ?? settings.fee ?? "", placeholder: "10000", inputmode: "numeric" });
+  const receipt = h("div", { class: "receipt" });
+  const paint = () => {
+    const ac = 50, per = 9000, market = ac * per, open = Math.round((market * (Number(pct.value) || 0)) / 100 / 100) * 100;
+    const best = 520000, room = model?.roomForError ?? 10, walk = Math.round((best * (1 - room / 100) - (Number(feeMin.value) || 0)) / 100) * 100;
+    receipt.replaceChildren(
+      h("p", { class: "muted small" }, "Example: 50 acres worth $9,000 an acre, where the best buyer would pay $520,000."),
+      h("div", { class: "rline" }, h("span", {}, "Market value"), h("b", {}, fmtMoney(market))),
+      h("div", { class: "rline" }, h("span", {}, `You open at (${Number(pct.value) || 0}%)`), h("b", {}, fmtMoney(open))),
+      h("div", { class: "rline strong" }, h("span", {}, `Walk away above (best buyer − ${room}% − your lowest fee)`), h("b", {}, fmtMoney(walk))));
   };
-  pct.oninput = ex; ex();
+  [pct, fee, feeMin].forEach((i) => (i.oninput = paint)); paint();
   const saveErr = h("p", { class: "form-error" });
+  const unit = (inp, pre, post) => h("span", { class: "unitbox" }, pre ? h("i", {}, pre) : null, inp, post ? h("i", {}, post) : null);
   const offerCard = h("div", { class: "card" }, h("h3", {}, "Your offer"),
+    h("label", { class: "unitfield" }, h("span", {}, "Open at"), unit(pct, null, "% of market value")),
     h("div", { class: "formgrid" },
-      h("label", {}, h("span", {}, "Offer, as % of market value"), pct),
-      h("label", {}, h("span", {}, "Your assignment fee ($)"), fee)),
-    example,
-    h("p", { class: "muted small" }, "If a buyer in your list would pay less than the offer plus your fee, the offer is lowered to fit them."),
+      h("label", { class: "unitfield" }, h("span", {}, "Fee you aim for"), unit(fee, "$")),
+      h("label", { class: "unitfield" }, h("span", {}, "Lowest fee you'd take"), unit(feeMin, "$"))),
+    h("p", { class: "muted small" }, "Your fee is flexible. Opening offers leave room for the fee you aim for. The walk-away number only protects your lowest fee, so you can negotiate in between."),
+    receipt,
     h("button", { class: "btn primary", type: "button", onclick: async () => {
       saveErr.textContent = "";
-      try { await api("pricing/settings", { method: "POST", body: { offerPct: Number(pct.value) || 0, fee: Number(fee.value) || 0 } }); toast("Saved."); pricingView(); }
+      try { await api("pricing/settings", { method: "POST", body: { offerPct: Number(pct.value) || 0, fee: Number(fee.value) || 0, feeMin: feeMin.value === "" ? null : Number(feeMin.value) } }); toast("Saved. Reprice your leads below to apply it."); pricingView(); }
       catch (x) { saveErr.textContent = x.message; }
     } }, "Save"), saveErr);
-  const rateRows = rates.length ? rates.slice().sort((a, b) => Number(!a.County) - Number(!b.County) || String(a.County || "").localeCompare(String(b.County || "")) || (Number(a["Min Acres"]) || 0) - (Number(b["Min Acres"]) || 0)).map((r) => {
-    let armed = false;
-    const del = h("button", { class: "link quiet", type: "button", onclick: async (e) => {
-      if (!armed) { armed = true; e.currentTarget.textContent = "Tap again to delete"; return; }
-      await api(`pricing/rates/${r.id}`, { method: "DELETE" }); toast("Rate deleted."); pricingView();
-    } }, "Delete");
-    const hi = r["Max Acres"];
-    return h("div", { class: "raterow" },
-      h("div", {}, h("b", {}, `${r.County ? r.County + " County" : "Anywhere"}${r.State ? ", " + r.State : ""}`),
-        h("div", { class: "muted small" }, hi == null ? `${fmtNum(r["Min Acres"] || 0)}+ acres` : `${fmtNum(r["Min Acres"] || 0)}–${fmtNum(hi)} acres`)),
-      h("div", { class: "rateprice" }, h("b", {}, fmtMoney(r["Price per Acre"])), h("span", {}, "an acre")), del);
-  }) : [h("p", { class: "muted" }, "No rates yet. Add one for each county you buy in. Bigger tracts usually sell for less per acre, so add a few size ranges.")];
-  const f = { County: h("input", { placeholder: "Harnett" }), State: h("input", { placeholder: "NC", maxlength: 2 }), min: h("input", { type: "number", min: 0, placeholder: "0" }),
-    max: h("input", { type: "number", min: 0, placeholder: "No limit" }), price: h("input", { type: "number", min: 0, placeholder: "4000" }) };
-  const addErr = h("p", { class: "form-error" });
-  const addForm = h("details", { class: "notesfold addrate", open: rates.length ? null : true }, h("summary", {}, "+ Add a rate"),
-    h("div", { class: "formgrid" },
-      h("label", {}, h("span", {}, "County"), f.County), h("label", {}, h("span", {}, "State"), f.State),
-      h("label", {}, h("span", {}, "From (acres)"), f.min), h("label", {}, h("span", {}, "To (acres)"), f.max),
-      h("label", { class: "wide" }, h("span", {}, "Price per acre ($)"), f.price)),
-    h("p", { class: "muted small" }, "Use recent sold prices for similar land in that county. Leave County blank for a statewide fallback."),
-    h("button", { class: "btn primary", type: "button", onclick: async () => {
-      addErr.textContent = "";
-      try { await api("pricing/rates", { method: "POST", body: { County: f.County.value, State: f.State.value, "Min Acres": f.min.value, "Max Acres": f.max.value, "Price per Acre": f.price.value } }); toast("Rate added."); pricingView(); }
-      catch (x) { addErr.textContent = x.message; }
-    } }, "Add rate"), addErr);
+
+  // 2. Price per acre, one area at a time
+  const areaKey = (r) => `${r.County || ""}|${r.State || ""}`;
+  const areas = [...new Set(rates.map(areaKey))].sort((a, b) => Number(!a.split("|")[0]) - Number(!b.split("|")[0]) || a.localeCompare(b));
+  if (!pricingCounty || !areas.includes(pricingCounty)) pricingCounty = areas[0] || null;
+  const areaName = (k) => { const [c, st] = k.split("|"); return c ? `${c}, ${st}` : `Rest of ${st || "the state"}`; };
+  const ladderBox = h("div");
+  const chips = h("div", { class: "chiprow areas", role: "tablist" });
+  const newArea = { County: h("input", { placeholder: "Wake" }), State: h("input", { placeholder: "NC", maxlength: 2 }) };
+  const drawArea = () => {
+    chips.replaceChildren(...areas.map((k) => h("button", { type: "button", role: "tab", class: "chip" + (k === pricingCounty ? " on" : ""), onclick: () => { pricingCounty = k; drawArea(); } }, areaName(k))),
+      h("button", { type: "button", class: "chip add" + (pricingCounty === "+" ? " on" : ""), onclick: () => { pricingCounty = "+"; drawArea(); } }, "+ County"));
+    if (pricingCounty === "+") {
+      ladderBox.replaceChildren(h("div", { class: "formgrid" }, h("label", {}, h("span", {}, "County (blank for the rest of the state)"), newArea.County), h("label", {}, h("span", {}, "State"), newArea.State)),
+        h("button", { class: "btn", type: "button", onclick: () => { const k = `${newArea.County.value.trim().replace(/\s+county$/i, "")}|${newArea.State.value.trim().toUpperCase()}`; if (!k.split("|")[1]) return toast("Add the state."); if (!areas.includes(k)) areas.push(k); pricingCounty = k; drawArea(); } }, "Next"));
+      return;
+    }
+    if (!pricingCounty) { ladderBox.replaceChildren(h("p", { class: "muted" }, "No prices yet. Tap + County to add the first one.")); return; }
+    const [c, st] = pricingCounty.split("|");
+    ladderBox.replaceChildren(...rateLadder(rates.filter((r) => areaKey(r) === pricingCounty), c, st));
+  };
+  drawArea();
+  const rateCard = h("div", { class: "card" }, h("h3", {}, "Price per acre"),
+    h("p", { class: "muted small" }, "What land actually sells for, by county and size. Bigger tracts sell for less per acre. Tap a price to change it."),
+    chips, ladderBox);
+
+  // 4. Apply
   const recalcOut = h("div");
   const recalc = h("button", { class: "btn wide", type: "button", onclick: async (e) => {
     const b = e.currentTarget; b.disabled = true; b.textContent = "Working…";
@@ -1461,17 +1529,17 @@ async function pricingView(note) {
       recalcOut.replaceChildren(h("p", { class: "small" }, `Updated ${r.updated} ${r.updated === 1 ? "lead" : "leads"}.`,
         r.noRate ? ` ${r.noRate} have no matching rate or no acres.` : "", r.setByYou ? ` ${r.setByYou} you priced yourself were left alone.` : ""));
     } catch (x) { recalcOut.replaceChildren(h("p", { class: "form-error" }, x.message)); }
-    b.disabled = false; b.textContent = "Recalculate all leads";
-  } }, "Recalculate all leads");
+    b.disabled = false; b.textContent = "Reprice all leads";
+  } }, "Reprice all leads");
+
   mount(shell("",
-    h("a", { class: "back", href: "#/more" }, "‹ More"),
+    backLink() || h("a", { class: "back", href: "#/more" }, "‹ More"),
     h("div", { class: "pagehead" }, h("h1", {}, "Pricing")),
-    h("p", { class: "muted" }, "Every new lead gets a market value and a target offer from these numbers. They're marked as estimates until you change them on the lead. Callers never see prices."),
+    h("p", { class: "muted" }, "Every lead gets a market value, an opening offer and a walk-away number from these settings. Callers never see prices."),
     note || null,
-    offerCard,
+    offerCard, rateCard,
     model ? buyerMathCard(model) : null,
-    h("div", { class: "card" }, h("h3", {}, "Price per acre"), h("div", { class: "rates" }, rateRows), addForm),
-    h("div", { class: "card" }, h("h3", {}, "Update your existing leads"), h("p", { class: "muted small" }, "After changing rates or your percentage. Leads you priced yourself are never changed."), recalc, recalcOut)));
+    h("div", { class: "card" }, h("h3", {}, "Apply your changes"), h("p", { class: "muted small" }, "New leads use these settings automatically. Reprice to update the leads you already have; leads you priced yourself are never changed."), recalc, recalcOut)));
 }
 
 // ---------- County scans: this week's hand pulls as a to-do list

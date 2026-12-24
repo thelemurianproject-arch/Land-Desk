@@ -785,7 +785,11 @@ test("pricing API: settings, rates, upload prices new leads, manual prices are n
   assert.equal((await call("pricing/rates", { method: "POST", body: { County: "Harnett", "Price per Acre": 0 } })).status, 400);
   assert.equal((await call("pricing/settings", { method: "POST", body: { offerPct: 40, fee: 15000 } })).status, 200);
   const pr = await (await call("pricing")).json();
-  assert.deepEqual(pr.settings, { offerPct: 40, fee: 15000 });
+  assert.deepEqual(pr.settings, { offerPct: 40, fee: 15000, feeMin: 15000 }); // no lowest fee given: same as the fee
+  assert.equal((await call("pricing/settings", { method: "POST", body: { offerPct: 40, fee: 15000, feeMin: 20000 } })).status, 400);
+  assert.equal((await call("pricing/settings", { method: "POST", body: { offerPct: 40, fee: 15000, feeMin: 10000 } })).status, 200);
+  assert.equal((await (await call("pricing")).json()).settings.feeMin, 10000);
+  assert.equal((await call("pricing/settings", { method: "POST", body: { offerPct: 40, fee: 15000, feeMin: 15000 } })).status, 200);
   assert.equal(pr.rates[0].County, "Harnett"); assert.equal(pr.rates[0].State, "NC");
   // upload: priced automatically
   const { headers, rows } = parseCSV("Owner,County,State,APN,Acres\nAnn Lee,Harnett,NC,9-1,60\nBo Ray,Polk,FL,9-2,10");
@@ -989,4 +993,13 @@ test("state records scan: Polk from the Florida property appraiser roll", async 
   assert.equal(p.State, "FL"); assert.equal(p.Acres, 64.2); assert.deepEqual(p["Target County"], ["recWnaZDjDyGOUZNb"]);
   assert.deepEqual(p["Lead Signals"], ["Out-of-state owner", "Long-held (20+ yrs)"]);
   assert.equal(Object.keys(db.tbl95ljz29pzmCOYU).length, before + 1);
+});
+
+import { priceLead as pl } from "../lib/leadprice.mts";
+import { DEFAULT_CONFIG as DC } from "../lib/valuation.mts";
+test("walk-away protects only your lowest fee; the opening offer leaves room for the fee you aim for", () => {
+  const f = { County: "Harnett", State: "NC", Acres: 40, Access: "Paved road", "Road Frontage (ft)": 900, Cover: "Mixed" };
+  const a = pl(f, HR.map((r) => ({ ...r })), { offerPct: 50, fee: 15000, feeMin: 15000 }, [], DC);
+  const b = pl(f, HR.map((r) => ({ ...r })), { offerPct: 50, fee: 15000, feeMin: 5000 }, [], DC);
+  assert.equal(b["Max Offer"] - a["Max Offer"], 10000);
 });

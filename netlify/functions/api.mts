@@ -509,11 +509,12 @@ export default async (req: Request, context: Context) => {
       }
       if (id === "settings" && method === "POST") {
         const b = await body(req);
-        const pct = Number(b.offerPct), fee = Number(b.fee) || 0;
+        const pct = Number(b.offerPct), fee = Number(b.fee) || 0, feeMin = b.feeMin == null || b.feeMin === "" ? fee : Number(b.feeMin) || 0;
         if (!(pct >= 0 && pct <= 100)) throw new HttpError(400, "Offer percentage must be between 0 and 100");
-        if (fee < 0) throw new HttpError(400, "Assignment fee can't be negative");
+        if (fee < 0 || feeMin < 0) throw new HttpError(400, "Assignment fee can't be negative");
+        if (feeMin > fee) throw new HttpError(400, "Your lowest fee can't be more than the fee you aim for");
         const { setRecs } = await loadPricing();
-        for (const [name, value] of [["Offer %", pct], ["Assignment fee", fee]] as const) {
+        for (const [name, value] of [["Offer %", pct], ["Assignment fee", fee], ["Lowest assignment fee", feeMin]] as const) {
           const row = setRecs.find((r) => r.fields.Name === name);
           row ? await update(T.settings, row.id, { Value: value }) : await create(T.settings, { Name: name, Value: value });
         }
@@ -539,6 +540,11 @@ export default async (req: Request, context: Context) => {
         return json({ ok: true, model: cfg });
       }
       if (id === "rates" && sub && method === "DELETE") { await remove(T.rates, sub); return json({ ok: true }); }
+      if (id === "rates" && sub && method === "PATCH") {
+        const b = await body(req); const price = Number(b["Price per Acre"]);
+        if (!(price > 0)) throw new HttpError(400, "Enter a price per acre");
+        return json(await update(T.rates, sub, { "Price per Acre": price }));
+      }
       if (id === "recalc" && method === "POST") {
         const pc = await loadPricing();
         const recs = await list(T.parcels, {});

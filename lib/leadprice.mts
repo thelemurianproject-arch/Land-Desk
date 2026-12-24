@@ -13,7 +13,8 @@ export function priceLead(f: Record<string, any>, rates: Rate[], s: Settings, bu
   out["Buyer Values"] = JSON.stringify(vals.map(({ key, fits, value, why }) => ({ key, fits, value, why })));
   out["Best Buyer"] = best ? best.label : "";
   out["Best Buyer Price"] = best ? best.value : null;
-  const max = best ? round100((best.value as number) * (1 - cfg.roomForError / 100) - (s.fee || 0)) : null;
+  // Walk away above: the best buyer, less room for error and the lowest fee you would take.
+  const max = best ? round100((best.value as number) * (1 - cfg.roomForError / 100) - (s.feeMin ?? s.fee ?? 0)) : null;
   out["Max Offer"] = max != null && max > 0 ? max : null;
   if (auto && out["Max Offer"] != null && Number(out["Target Offer"]) > out["Max Offer"]) {
     out["Target Offer"] = out["Max Offer"];

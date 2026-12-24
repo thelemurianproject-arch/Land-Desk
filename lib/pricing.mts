@@ -2,7 +2,8 @@
 // capped by what a matching buyer will pay minus your assignment fee. Every number is marked as an estimate
 // until you set it yourself; recalculating never touches leads you set by hand.
 export type Rate = { id?: string; County?: string; State?: string; "Min Acres"?: number; "Max Acres"?: number; "Price per Acre"?: number };
-export type Settings = { offerPct: number; fee: number };
+// fee: the assignment fee you aim for (sets the opening offer). feeMin: the lowest you would take (sets the walk-away).
+export type Settings = { offerPct: number; fee: number; feeMin?: number };
 export const DEFAULTS: Settings = { offerPct: 0, fee: 0 };
 export const SET_BY_YOU = "Set by you";
 const CLOSED = ["Assigned to buyer", "Acquired for CLT", "Dead / pass"];
