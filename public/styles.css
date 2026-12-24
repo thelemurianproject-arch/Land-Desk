@@ -407,3 +407,4 @@ details.login > summary .lc3 { font-weight: 400; }
 .numwrap { display: flex; align-items: center; gap: 0.35rem; }
 .numwrap input { width: 100%; }
 .buyermath h4 { margin: 1rem 0 0.3rem; } .buyermath .formgrid { margin: 0.6rem 0; }
+.bv > div:first-child { text-align: left; flex: 1; } .bv > b, .bv > span { white-space: nowrap; text-align: right; }
