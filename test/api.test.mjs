@@ -969,7 +969,7 @@ test("state records scan API: adds new leads once, priced, never duplicates", as
   assert.equal(Object.values(db.tblG2XwXNuby6fU8W).find((o) => o["Owner Name"] === "JONES MARY HEIRS")["Owner Type"], "Heirs / estate");
   const capped = await (await call("statescan", { method: "POST", body: { perCounty: 500 } })).json();
   assert.equal(capped.perCounty, 500); // the weekly number isn't capped; each request still saves at most 50
-  const again = await (await call("statescan", { method: "POST", body: { county: "Harnett", batch: 50 } })).json();
+  const again = await (await call("statescan", { method: "POST", body: { county: "Harnett", batch: 20 } })).json();
   assert.equal(again.results[0].created, 0);
   setUser({ id: "u1", email: "c@example.com", roles: ["caller"] });
   assert.equal((await call("statescan", { method: "POST", body: { county: "Harnett" } })).status, 403);

@@ -13,9 +13,9 @@ export default async () => {
   const started = Date.now();
   try {
     let left = scanSettings((await loadPricing()).setRecs).perCounty, added = 0;
-    // Scheduled runs get 30 seconds: add the week's leads in batches of 50 while there's time.
+    // Scheduled runs get 30 seconds: add the week's leads in batches of 20 while there's time.
     while (left > 0 && Date.now() - started < 18000) {
-      const r = await runStateScan(c.county, Math.min(50, left));
+      const r = await runStateScan(c.county, Math.min(20, left));
       const x = r.results[0];
       if (x?.error) { console.log(`state-scan ${c.county}: ${x.error}`); break; }
       added += x?.created || 0; left -= x?.created || 0;

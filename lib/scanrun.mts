@@ -16,12 +16,12 @@ export function scanSettings(setRecs: { fields: Record<string, any> }[]) {
 export type CountyResult = { county: string; vacant: number; eligible: number; created: number; error?: string; examples: string[] };
 
 export async function runStateScan(onlyCounty?: string, batch?: number): Promise<{ results: CountyResult[]; minAcres: number; perCounty: number }> {
-  const pc = await loadPricing();
+  // Load settings, existing leads and the county's parcels at the same time: each request must finish in 10 seconds.
+  const [pc, existing] = await Promise.all([loadPricing(), list(T.parcels, { fields: ["County", "APN / Parcel ID"], max: 20000 })]);
   const { minAcres, perCounty: weekly } = scanSettings(pc.setRecs);
-  // One request can save about 50 leads inside the 10-second limit; the app repeats requests to add more.
-  const perCounty = batch != null ? Math.max(1, Math.min(50, Number(batch) || 50)) : weekly;
+  // One request saves a batch (about 20 leads fit in the time limit); the app repeats requests to add more.
+  const perCounty = batch != null ? Math.max(1, Math.min(25, Number(batch) || 20)) : weekly;
   const today = new Date().toLocaleDateString("en-CA", { timeZone: "America/New_York" });
-  const existing = await list(T.parcels, { fields: ["County", "APN / Parcel ID"], max: 20000 });
   const seen = new Set(existing.map((r) => dupKey(String(r.fields.County || ""), String(r.fields["APN / Parcel ID"] || ""))).filter(Boolean));
   const counties = SCAN_COUNTIES.filter((c) => !onlyCounty || c.county.toLowerCase() === onlyCounty.toLowerCase());
   const results: CountyResult[] = [];

@@ -1488,7 +1488,7 @@ function stateScanCard() {
     const per = h("input", { type: "number", min: 0, max: 1000, value: cfg.perCounty, inputmode: "numeric" });
     const out = h("div", { class: "scanout" });
     const save = async () => { const r = await api("statescan", { method: "POST", body: { minAcres: Number(acres.value), perCounty: Number(per.value) } }); acres.value = r.minAcres; per.value = r.perCounty; toast("Saved."); };
-    // Each request saves up to 50 (the 10-second limit); keep going until the county has nothing new.
+    // Each request saves up to 20 (the 10-second limit); keep going until the county has nothing new.
     const run = (county) => async (e) => {
       const b = e.currentTarget; const label = b.textContent;
       if (b.dataset.busy) { b.dataset.stop = "1"; b.textContent = "Stopping…"; return; }
@@ -1498,7 +1498,7 @@ function stateScanCard() {
       try {
         while (!b.dataset.stop) {
           b.textContent = `${county}: added ${added}${total != null ? ` of ${total}` : ""} · tap to stop`;
-          const r = await api("statescan", { method: "POST", body: { county, batch: 50 } });
+          const r = await api("statescan", { method: "POST", body: { county, batch: 20 } });
           const x = r.results[0];
           if (x.error) { line.textContent = `${county}: ${x.error} Added ${added} before that.`; break; }
           if (total == null) total = x.eligible;
