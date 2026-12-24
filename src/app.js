@@ -320,7 +320,7 @@ async function todayView() {
     items.push(card);
   }
   if (findPhones) items.push(todo({ count: findPhones, title: findPhones === 1 ? "Owner needs a phone number" : "Owners need a phone number", sub: st?.configured ? "Run the skip trace" : "Add your Tracerfy key first", href: "#/owners?f=check" }));
-  if (pullsLeft) items.push(todo({ count: pullsLeft, title: pullsLeft === 1 ? "County record to pull by hand" : "County records to pull by hand", sub: "From this week's scan", href: "#/sources" }));
+  if (pullsLeft) items.push(todo({ count: pullsLeft, title: pullsLeft === 1 ? "County record to pull by hand" : "County records to pull by hand", sub: "This week's to-do from the county scan", href: "#/sources" }));
   if (mail?.configured && mail.due) items.push(todo({ count: mail.due, title: mail.due === 1 ? "Letter ready to send" : "Letters ready to send", sub: "Mail & texts", href: "#/outreach" }));
   mount(shell("",
     h("div", { class: "hello" }, h("h1", {}, `${greeting()}${S.user?.name ? ", " + S.user.name.split(" ")[0] : ""}`),
@@ -1158,24 +1158,89 @@ async function buyerView(id) {
     h("div", { class: "folds" }, h("details", { class: "fold" }, h("summary", {}, h("b", {}, "Edit buy box"), h("span", {}, f["Buyer Type"] || "Edit")), form))));
 }
 
+// ---------- County scans: this week's hand pulls as a to-do list
+function linkify(text) {
+  return String(text).split(/(https?:\/\/[^\s)>,]+)/g).map((part, i) => i % 2 ? h("a", { href: part, target: "_blank", rel: "noopener" }, part.replace(/^https?:\/\/(www\.)?/, "").replace(/\/$/, "")) : part);
+}
+// The weekly scan writes numbered tasks ("1. Title" then "1) step" lines, under headings like "DO FIRST:").
+function parsePulls(text) {
+  const tasks = []; let group = "";
+  for (const raw of String(text || "").split(/\n/)) {
+    const line = raw.trim(); if (!line) continue;
+    const t = line.match(/^(\d+)\.\s+(.*)$/);
+    const st = line.match(/^(\d+)\)\s+(.*)$/);
+    if (t) {
+      let title = t[2], body = "";
+      const cut = title.match(/^(.*?)(?::\s+|\s+\(([^)]*)\)\s*$)(.*)$/);
+      if (cut) { title = cut[1]; body = cut[3] || ""; }
+      title = title.replace(/\s*\((Partial|Needs manual pull)[^)]*\)/gi, "").trim();
+      const dot = title.indexOf(". ");
+      if (dot > 0) { body = (title.slice(dot + 2) + " " + body).trim(); title = title.slice(0, dot); }
+      tasks.push({ title, group, steps: [], body: body.trim() });
+    } else if (st && tasks.length) tasks[tasks.length - 1].steps.push(st[2]);
+    else if (/:$/.test(line) && line.length < 60) group = line.replace(/:$/, "");
+    else if (tasks.length) tasks[tasks.length - 1].body += (tasks[tasks.length - 1].body ? " " : "") + line;
+    else group = group || "";
+  }
+  return tasks;
+}
+function doneKey(scanId) { return `ld-pulls-${scanId}`; }
+function readDone(scanId) { try { return JSON.parse(localStorage.getItem(doneKey(scanId)) || "[]"); } catch { return []; } }
+function saveDone(scanId, arr) { try { localStorage.setItem(doneKey(scanId), JSON.stringify(arr)); } catch { /* private mode */ } }
 async function sourcesView() {
-  mount(shell("Lead Sources", loading()));
+  mount(shell("", loading()));
   let src, log; try { [src, log] = await Promise.all([api("sources").then((d) => d.records), api("scanlog").then((d) => d.records)]); }
-  catch (e) { return mount(shell("Lead Sources", errorBox(e))); }
+  catch (e) { return mount(shell("County scans", errorBox(e))); }
+  const scan = log[0];
+  const back = h("a", { class: "back", href: "#/more" }, "‹ More");
+  if (!scan) return mount(shell("", back, h("div", { class: "pagehead" }, h("h1", {}, "County scans")), h("div", { class: "card empty" }, "No scans yet. The weekly scan runs Monday mornings.")));
+  const F = scan.fields;
+  const tasks = parsePulls(F["Manual Pulls To Do"]);
+  let done = new Set(readDone(scan.id));
+  const weekDone = !!F["Manual Pulls Done"];
+  const finish = h("div");
+  const drawFinish = () => {
+    finish.replaceChildren();
+    if (weekDone) { finish.append(h("div", { class: "card done" }, h("div", { class: "big" }, "✓"), h("p", {}, "This week's hand pulls are done."))); return; }
+    if (tasks.length && done.size >= tasks.length) finish.append(h("button", { class: "btn primary wide big", type: "button", onclick: async (e) => {
+      e.currentTarget.disabled = true; await api(`scanlog/${scan.id}`, { method: "PATCH", body: { done: true } }); toast("Week marked done."); sourcesView();
+    } }, "All done: mark this week finished"));
+  };
+  const taskCard = (t, i) => {
+    const box = h("input", { type: "checkbox", checked: done.has(i) || weekDone ? true : null, onchange: (e) => {
+      e.target.checked ? done.add(i) : done.delete(i); saveDone(scan.id, [...done]);
+      card.classList.toggle("ticked", e.target.checked); drawFinish();
+    } });
+    const urgent = /first|time/i.test(t.group);
+    const card = h("div", { class: "card task" + (done.has(i) || weekDone ? " ticked" : "") },
+      h("div", { class: "taskhead" }, h("label", { class: "tick" }, box, h("b", {}, t.title)), urgent ? h("span", { class: "badge gold" }, "Do first") : /optional/i.test(t.group) ? h("span", { class: "badge grey" }, "Optional") : null),
+      t.steps.length ? h("ol", { class: "tsteps" }, t.steps.map((x) => h("li", {}, linkify(x)))) : null,
+      t.body ? h("p", { class: "small" }, linkify(t.body)) : null);
+    return card;
+  };
+  drawFinish();
+  const when = F["Run Date"] ? new Date(F["Run Date"] + "T12:00").toLocaleDateString("en-US", { weekday: "long", month: "long", day: "numeric" }) : "";
   const order = { "Needs manual pull": 0, Partial: 1 };
   src.sort((a, b) => (order[a.fields["Last Scan Result"]] ?? 5) - (order[b.fields["Last Scan Result"]] ?? 5));
-  mount(shell("Lead Sources",
-    h("div", { class: "card" }, h("h3", {}, "Weekly scan log"), log.length ? log.map((l) => h("details", { class: "logrow" },
-      h("summary", {}, `${l.fields.Run || l.fields["Run Date"]} · ${l.fields["New Leads Added"] ?? 0} new leads · ${l.fields["Sources Needing Manual Pull"] ?? 0} manual pulls`,
-        h("label", { class: "inline", onclick: (e) => e.stopPropagation() }, h("input", { type: "checkbox", checked: !!l.fields["Manual Pulls Done"], onchange: async (e) => { await api(`scanlog/${l.id}`, { method: "PATCH", body: { done: e.target.checked } }); toast("Saved."); } }), " done")),
-      l.fields.Summary ? h("p", {}, l.fields.Summary) : null,
-      l.fields["Manual Pulls To Do"] ? h("pre", { class: "notes" }, l.fields["Manual Pulls To Do"]) : null)) : h("p", { class: "muted" }, "No scans yet. The weekly scan runs Monday mornings.")),
-    src.map((s) => { const f = s.fields; return h("div", { class: "card src " + (f["Last Scan Result"] === "Needs manual pull" ? "warn" : "") },
-      h("div", { class: "row space" }, h("h3", {}, f["Source Name"]), f["Last Scan Result"] ? h("span", { class: "pill " + (f["Last Scan Result"] === "Needs manual pull" ? "red" : f["Last Scan Result"] === "Pulled automatically" ? "green" : "grey") }, f["Last Scan Result"]) : null),
-      h("p", { class: "muted small" }, `${f.County || ""}, ${f.State || ""} · ${f["Source Type"] || ""} · ${f["Scan Cadence"] || ""} · last scanned ${f["Last Scanned"] || "never"}`),
-      f.URL ? h("a", { href: f.URL, target: "_blank", rel: "noopener" }, "Open source ↗") : null,
-      f["Manual Pull Steps"] ? h("details", { open: true }, h("summary", {}, "What you need to do"), h("pre", { class: "notes" }, f["Manual Pull Steps"])) : null,
-      f["Access Notes"] ? h("p", { class: "small" }, f["Access Notes"]) : null); })));
+  mount(shell("",
+    back,
+    h("div", { class: "pagehead" }, h("h1", {}, "This week")),
+    h("p", { class: "muted" }, `Scan from ${when}. ${F["New Leads Added"] ?? 0} new ${F["New Leads Added"] === 1 ? "lead" : "leads"} added for you.`),
+    F.Summary ? h("details", { class: "notesfold" }, h("summary", {}, "What the scan found"), h("p", {}, F.Summary)) : null,
+    h("h2", { class: "section" }, tasks.length ? `To pull by hand (${tasks.length})` : "Nothing to pull by hand"),
+    h("p", { class: "muted small" }, tasks.length ? "Some county sites block automatic searches. Follow the steps, then send the screenshots or files to Claude in your Community Land Trust project." : ""),
+    h("div", { class: "tasks" }, tasks.map(taskCard)),
+    finish,
+    h("h2", { class: "section" }, "More"),
+    h("div", { class: "folds" },
+      h("details", { class: "fold" }, h("summary", {}, h("b", {}, "Past scans"), h("span", {}, `${log.length}`)),
+        h("div", { class: "foldbody" }, log.map((l) => h("details", { class: "notesfold" },
+          h("summary", {}, `${l.fields.Run || l.fields["Run Date"]} · ${l.fields["New Leads Added"] ?? 0} new · ${l.fields["Manual Pulls Done"] ? "done" : "not done"}`),
+          l.fields.Summary ? h("p", { class: "small" }, l.fields.Summary) : null)))),
+      h("details", { class: "fold" }, h("summary", {}, h("b", {}, "Sources we check"), h("span", {}, `${src.length}`)),
+        h("div", { class: "foldbody" }, src.map((x) => { const f = x.fields; return h("div", { class: "srcrow" },
+          h("div", {}, h("b", {}, f["Source Name"]), h("div", { class: "muted small" }, [f.County && `${f.County}, ${f.State || ""}`, f["Scan Cadence"], f["Last Scanned"] && `last ${f["Last Scanned"]}`].filter(Boolean).join(" · "))),
+          f["Last Scan Result"] ? h("span", { class: `badge ${f["Last Scan Result"] === "Pulled automatically" ? "green" : /manual/i.test(f["Last Scan Result"]) ? "gold" : "grey"}` }, f["Last Scan Result"] === "Needs manual pull" ? "By hand" : f["Last Scan Result"] === "Pulled automatically" ? "Automatic" : f["Last Scan Result"]) : null); }))))));
 }
 
 function codeCard(name, code) {

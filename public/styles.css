@@ -322,3 +322,16 @@ textarea { margin-bottom: 0.75rem; }
 .actioncard .btn.big { margin-top: 0.25rem; }
 .fitrow { display: grid; grid-template-columns: 1fr auto; gap: 0.5rem; align-items: center; }
 select.small { width: auto; padding: 0.4rem; font-size: 0.85rem; }
+
+/* ---------- County scans ---------- */
+.tasks { display: grid; gap: 0.6rem; }
+.task.ticked { opacity: 0.6; }
+.task.ticked .taskhead b { text-decoration: line-through; }
+.taskhead { display: flex; justify-content: space-between; align-items: flex-start; gap: 0.5rem; }
+.tick { display: flex; gap: 0.7rem; align-items: flex-start; color: var(--ink); font-size: 1rem; cursor: pointer; }
+.tick input { width: 26px; height: 26px; flex: none; margin-top: 1px; }
+.tsteps { margin: 0.5rem 0 0; padding-left: 2.6rem; display: grid; gap: 0.3rem; font-size: 0.95rem; }
+.tsteps a, .task p a { word-break: break-all; }
+.foldbody { padding: 0 1rem 1rem; display: grid; gap: 0.5rem; }
+.srcrow { display: flex; justify-content: space-between; align-items: center; gap: 0.75rem; padding: 0.4rem 0; border-top: 1px solid var(--sand-2); }
+.srcrow:first-child { border-top: 0; }
