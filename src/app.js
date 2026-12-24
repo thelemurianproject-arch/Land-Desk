@@ -314,8 +314,8 @@ function todo({ tone = "", count, title, sub, href, action }) {
 async function todayView() {
   mount(shell("", loading()));
   const safe = (p) => p.catch(() => null);
-  const [recs, st, cand, log, mail, pricing] = await Promise.all([
-    safe(loadParcels(true)), safe(api("skiptrace/status")), safe(api("skiptrace/candidates")), safe(api("scanlog")), safe(api("mail/status")), safe(api("pricing"))]);
+  const [recs, st, cand, log, mail, pricing, facts] = await Promise.all([
+    safe(loadParcels(true)), safe(api("skiptrace/status")), safe(api("skiptrace/candidates")), safe(api("scanlog")), safe(api("mail/status")), safe(api("pricing")), safe(api("facts/candidates"))]);
   if (!recs) return mount(shell("Today", errorBox(new Error("Couldn't load your leads. Pull down to refresh, or try again in a minute."))));
   const F = (r) => r.fields;
   const hot = recs.filter((r) => F(r)["Last Call Outcome"] === "Interested - send to manager" && F(r).Status !== "Negotiating").length;
@@ -339,6 +339,14 @@ async function todayView() {
   if (findPhones) items.push(todo({ count: findPhones, title: findPhones === 1 ? "Owner needs a phone number" : "Owners need a phone number", sub: st?.configured ? "Run the skip trace" : "Add your Tracerfy key first", href: "#/owners?f=check" }));
   if (pullsLeft) items.push(todo({ count: pullsLeft, title: pullsLeft === 1 ? "County record to pull by hand" : "County records to pull by hand", sub: "This week's to-do from the county scan", href: "#/sources" }));
   if (pricing?.rates && (!pricing.rates.length || !pricing.settings?.offerPct)) items.push(todo({ count: "$", title: "Set your prices", sub: "So every lead gets a market value and an offer", href: "#/pricing" }));
+  const needFacts = facts?.parcelIds?.length || 0;
+  if (needFacts) {
+    const card = todo({ count: needFacts, title: needFacts === 1 ? "Lead needs land facts" : "Leads need land facts", sub: "Tap to look them up from public maps", action: async () => {
+      card.disabled = true; const out = h("div", { class: "tds" }); card.querySelector(".tds").replaceWith(out);
+      await runFacts(facts.parcelIds, out); setTimeout(todayView, 2500);
+    } });
+    items.push(card);
+  }
   if (mail?.configured && mail.due) items.push(todo({ count: mail.due, title: mail.due === 1 ? "Letter ready to send" : "Letters ready to send", sub: "Mail & texts", href: "#/outreach" }));
   mount(shell("",
     h("div", { class: "hello" }, h("h1", {}, `${greeting()}${S.user?.name ? ", " + S.user.name.split(" ")[0] : ""}`),
@@ -483,7 +491,7 @@ const GROUPS = [
   ["Overview", [["Parcel Label", "text"], ["Status", "select"], ["Exit Path", "select"], ["State", "text"], ["County", "text"], ["APN / Parcel ID", "text"], ["Location / Address", "text"], ["Acres", "number"], ["Est. Market Value", "number"], ["Target Offer", "number"], ["Source URL", "url"], ["Date Found", "date"], ["Notes", "textarea"]]],
   ["Lead signals", [["Lead Signals", "multi"]]],
   ["Land trust (forest) fit", [["Forest Type", "select"], ["Canopy Cover %", "percent"], ["Water Present", "check"], ["Adjacent to Protected Land", "check"], ["Gathering Site Potential", "rating"], ["CLT Forest Quality (1-5)", "rating"], ["Legal Road Access", "check"]]],
-  ["Developer fit", [["Zoning", "text"], ["Utilities Nearby", "check"], ["Road Frontage (ft)", "number"], ["Flood Zone", "check"], ["Subdividable", "check"], ["Buildable / Perc OK", "check"], ["Terrain", "select"]]],
+  ["Developer fit", [["Zoning", "text"], ["Utilities Nearby", "check"], ["Flood Zone", "check"], ["Subdividable", "check"], ["Buildable / Perc OK", "check"], ["Terrain", "select"]]],
   ["Contract", [["Contract Price", "number"], ["Assignment Fee Target", "number"], ["Contract Assignable", "check"], ["Contract Expiration", "date"]]],
   ["Calling", [["Assigned Caller", "text"], ["Call Attempts", "number"], ["Last Call Date", "date"], ["Last Call Outcome", "select"], ["Next Call Date", "date"], ["Caller Notes", "textarea"]]],
 ];
@@ -522,11 +530,64 @@ const LEAD_SECTIONS = [
   ["Land trust fit", (f) => f["CLT Score (0-100)"] != null ? `Score ${f["CLT Score (0-100)"]} of 100` : "",
     [["Forest Type", "select"], ["Canopy Cover %", "percent"], ["Water Present", "check"], ["Adjacent to Protected Land", "check"], ["Gathering Site Potential", "rating"], ["CLT Forest Quality (1-5)", "rating"], ["Legal Road Access", "check"]]],
   ["For buyers", (f) => [f.Zoning, f.Terrain].filter(Boolean).join(" · "),
-    [["Zoning", "text"], ["Utilities Nearby", "check"], ["Road Frontage (ft)", "number"], ["Flood Zone", "check"], ["Subdividable", "check"], ["Buildable / Perc OK", "check"], ["Terrain", "select"]]],
+    [["Zoning", "text"], ["Utilities Nearby", "check"], ["Flood Zone", "check"], ["Subdividable", "check"], ["Buildable / Perc OK", "check"], ["Terrain", "select"]]],
   ["Contract", (f) => f["Contract Price"] ? `${fmtMoney(f["Contract Price"])}${f["Contract Expiration"] ? " · ends " + f["Contract Expiration"] : ""}` : "",
     [["Contract Price", "number"], ["Assignment Fee Target", "number"], ["Contract Assignable", "check"], ["Contract Expiration", "date"]]],
   ["Calling details", (f) => f["Call Attempts"] ? `${f["Call Attempts"]} calls` : "", [["Assigned Caller", "text"], ["Call Attempts", "number"], ["Last Call Date", "date"], ["Last Call Outcome", "select"], ["Next Call Date", "date"], ["Caller Notes", "textarea"]]],
 ];
+// ---------- Who pays most: land facts and buyer types
+const FACT_CHIPS = [
+  ["Access", "Access", ["Paved road", "Dirt road", "Easement", "Landlocked"]],
+  ["Sewer & Water", "Sewer & water", ["Public sewer", "Public water only", "Well & septic"]],
+  ["Cover", "Cover", ["Cleared", "Mixed", "Mature timber", "Young timber"]],
+];
+const wetWord = (n) => n == null ? null : n < 10 ? "None" : n < 50 ? "Some" : "Mostly";
+function landCard(id, f) {
+  let vals = []; try { vals = JSON.parse(f["Buyer Values"] || "[]"); } catch { vals = []; }
+  const labels = { splitter: "Lot splitter", builder: "Homebuilder", rv: "RV park", mh: "Mobile-home park", commercial: "Commercial", timber: "Timber investor", hunting: "Hunting buyer", solar: "Solar developer", farmer: "Farmer", neighbor: "Neighbor", flipper: "Land flipper", conservation: "Conservation / CLT" };
+  const fits = vals.filter((v) => v.fits).sort((a, b) => (b.value || 0) - (a.value || 0));
+  const nofit = vals.filter((v) => !v.fits);
+  const save = async (body, msg = "Saved.") => { try { await api(`parcels/${id}`, { method: "PATCH", body }); parcelsCache = null; toast(msg); leadView(id); } catch (x) { toast(x.message, "bad"); } };
+  const chipRow = (field, label, opts, cur, map = (o) => o) => h("div", { class: "factrow" }, h("span", { class: "flabel" }, label),
+    h("div", { class: "chips" }, opts.map((o) => h("button", { class: `chip${cur === o ? " on" : ""}`, type: "button", onclick: () => save({ [field]: map(o) }) }, o))));
+  const mine = (String(f["Facts Source"] || "").match(/^Set by you: (.*)$/m)?.[1] || "").split(",").map((x) => x.trim());
+  const auto = String(f["Facts Source"] || "").split("\n").find((l) => l.startsWith("Auto "));
+  const num = (field, label, unit, step) => {
+    const inp = h("input", { type: "number", min: 0, step, value: f[field] ?? "", placeholder: "?" });
+    inp.onchange = () => save({ [field]: inp.value === "" ? null : Number(inp.value) });
+    return h("label", { class: "factnum" }, h("span", { class: "flabel" }, label), h("span", { class: "numwrap" }, inp, h("span", { class: "muted small" }, unit)));
+  };
+  const toggle = (field, label) => h("button", { class: `chip${f[field] ? " on" : ""}`, type: "button", onclick: () => save({ [field]: !f[field] }) }, (f[field] ? "✓ " : "") + label);
+  const look = h("button", { class: "btn", type: "button", onclick: async (e) => {
+    const b = e.currentTarget; b.disabled = true; b.textContent = "Looking up…";
+    try { const r = await api(`facts/${id}`, { method: "POST" }); parcelsCache = null; toast(r.found?.length ? "Land facts updated." : "Not found on the state map."); leadView(id); }
+    catch (x) { toast(x.message, "bad"); b.disabled = false; b.textContent = "Look up from maps"; }
+  } }, auto ? "Look up again" : "Look up from maps");
+  const mapLink = f.Latitude && f.Longitude ? h("a", { class: "btn", href: `https://www.google.com/maps/@${f.Latitude},${f.Longitude},600m/data=!3m1!1e3`, target: "_blank", rel: "noopener" }, "See it on a map") : null;
+  const best = fits[0];
+  return h("div", { class: "card buyercard" },
+    h("h3", {}, "Who pays most"),
+    best ? [
+      h("div", { class: "bestline" }, h("div", {}, h("div", { class: "muted small" }, "Best buyer"), h("b", { class: "bestname" }, labels[best.key] || best.key)),
+        best.value ? h("div", { class: "bestprice" }, h("b", {}, fmtMoney(best.value)), h("span", {}, "what they'd pay")) : null),
+      h("p", { class: "small" }, best.why),
+      f["Max Offer"] ? h("div", { class: "offerline" },
+        h("div", {}, h("span", { class: "muted small" }, "Open at"), h("b", {}, fmtMoney(Math.min(f["Target Offer"] || f["Max Offer"], f["Max Offer"])))),
+        h("div", {}, h("span", { class: "muted small" }, "Walk away above"), h("b", {}, fmtMoney(f["Max Offer"])))) : null,
+      h("details", { class: "notesfold" }, h("summary", {}, `Every buyer type (${fits.length} fit)`),
+        h("div", { class: "bvlist" }, fits.slice(1).map((v) => h("div", { class: "bv" }, h("div", {}, h("b", {}, labels[v.key]), h("div", { class: "muted small" }, v.why)), h("b", {}, v.value ? fmtMoney(v.value) : "Ask"))),
+          nofit.map((v) => h("div", { class: "bv off" }, h("div", {}, h("b", {}, labels[v.key]), h("div", { class: "muted small" }, v.why)), h("span", { class: "muted small" }, "No")))))
+    ] : h("p", { class: "muted" }, "Add a few land facts below (or look them up) to see which buyer pays most."),
+    h("h4", {}, "Land facts"),
+    FACT_CHIPS.map(([field, label, opts]) => chipRow(field, label, opts, f[field])),
+    chipRow("Wet Ground %", "Wet ground", ["None", "Some", "Mostly"], wetWord(f["Wet Ground %"]), (o) => ({ None: 0, Some: 30, Mostly: 70 })[o]),
+    h("div", { class: "factrow" }, h("span", { class: "flabel" }, "Also"), h("div", { class: "chips" }, toggle("Busy Road", "Busy road"), toggle("Water Present", "Creek or pond"))),
+    h("div", { class: "factnums" }, num("Road Frontage (ft)", "Road frontage", "ft", 10), num("Substation Miles", "Substation", "mi", 0.1)),
+    h("p", { class: "muted small" }, auto ? auto.replace(/^Auto (\d{4}-\d\d-\d\d):/, "From public maps ($1):").replace(/([^.])$/, "$1.") : "Not looked up yet.",
+      mine.filter(Boolean).length ? ` You set: ${mine.filter(Boolean).join(", ")}.` : "", " Maps can be wrong: tap to correct anything."),
+    h("div", { class: "row2" }, look, mapLink));
+}
+
 function foldSection(id, title, summary, fields, values, open) {
   const err = h("p", { class: "form-error" });
   const form = h("form", { onsubmit: async (e) => {
@@ -589,6 +650,7 @@ async function leadView(id) {
       f["Caller Notes"] ? h("details", { class: "notesfold" }, h("summary", {}, "Caller notes"), h("pre", { class: "notes" }, f["Caller Notes"])) : null,
       h("div", { class: "nextstep" }, step, stepOut)),
     f.Notes ? h("div", { class: "card notecard" }, h("b", {}, "Notes"), h("p", {}, f.Notes)) : null,
+    landCard(id, f),
     h("h2", { class: "section" }, "Details"),
     h("div", { class: "folds" },
       LEAD_SECTIONS.map(([title, sum, fields]) => foldSection(id, title, sum(f), fields, f)),
@@ -748,6 +810,28 @@ async function outreachView() {
 }
 
 // ---------- Skip-trace agent (manager only)
+// Land facts from public maps, three leads at a time (each takes a few seconds).
+async function runFacts(parcelIds, out) {
+  const bar = h("div", { class: "bt" }, h("span", { class: "bf", style: "width:0%" }));
+  const label = h("p", { class: "muted small" }, "Looking up land facts from public maps…");
+  out.replaceChildren(bar, label);
+  let done = 0, found = 0, missed = 0, failed = 0; const queue = parcelIds.slice();
+  const worker = async () => {
+    while (queue.length) {
+      const id = queue.shift();
+      try { const r = await api(`facts/${id}`, { method: "POST" }); r.found?.length ? found++ : missed++; }
+      catch { failed++; }
+      done++; bar.firstChild.style.width = `${(done / parcelIds.length) * 100}%`;
+      label.textContent = `Land facts: ${done} of ${parcelIds.length} leads…`;
+    }
+  };
+  await Promise.all([worker(), worker(), worker()]);
+  parcelsCache = null;
+  out.replaceChildren(h("p", { class: "small" }, `Land facts found for ${found} ${found === 1 ? "lead" : "leads"}.`,
+    missed ? ` ${missed} weren't on the state parcel map; add their facts on the lead page.` : "", failed ? ` ${failed} didn't finish; try again later.` : ""));
+  return found;
+}
+
 async function runSkipTrace(parcelIds, out) {
   const bar = h("div", { class: "bt" }, h("span", { class: "bf", style: "width:0%" }));
   const label = h("p", { class: "muted small" }, "Skip tracing…");
@@ -911,7 +995,7 @@ function checkStep(fileName, headers, rows) {
           TARGETS.map(([k, label]) => h("option", { value: k, selected: mapping[i] === k ? true : null }, label)))))))));
   }
   draw();
-  const checkBox = h("div");
+  const checkBox = h("div"); const factsBox = h("div");
   go.onclick = async () => {
     err.textContent = ""; go.disabled = true;
     document.querySelectorAll(".steps li")[2]?.classList.add("on");
@@ -936,9 +1020,10 @@ function checkStep(fileName, headers, rows) {
       h("h2", {}, `Added ${created.toLocaleString()} ${created === 1 ? "lead" : "leads"}`),
       skipped.length ? h("details", { class: "notesfold" }, h("summary", {}, `${skipped.length} skipped (already in your list or missing a location)`),
         h("ul", {}, skipped.slice(0, 50).map((x) => h("li", {}, `Row ${x.line}: ${x.reason}`)))) : null,
-      checkBox,
+      checkBox, factsBox,
       h("a", { class: "btn wide", href: "#/leads?f=new" }, "See the new leads")));
     if (!newIds.length) return;
+    runFacts(newIds, factsBox);
     const st = await api("skiptrace/status").catch(() => null);
     if (!st?.configured) { checkBox.replaceChildren(h("p", { class: "note" }, "Next: add your Tracerfy key so new owners get phone numbers and Do Not Call checks automatically. Until then, nobody on this list can be called.")); return; }
     checkBox.replaceChildren(h("p", { class: "muted" }, "Now finding phone numbers and checking Do Not Call lists…"));
@@ -1175,7 +1260,10 @@ async function buyerView(id) {
   const sentIds = new Set(mine.flatMap((m) => arr(m.fields.Parcel)));
   // Deals you can actually assign come first: under contract, then negotiating, then interested.
   const rank = (p) => ({ "Under contract": 0, Negotiating: 1 }[p.fields.Status] ?? (p.fields["Last Call Outcome"] === "Interested - send to manager" ? 2 : 3));
-  const fitting = parcels.filter((p) => fits(b, p) && !sentIds.has(p.id)).sort((x, y) => rank(x) - rank(y) || (Number(y.fields.Acres) || 0) - (Number(x.fields.Acres) || 0));
+  // Leads whose best buyer is this buyer's type come first within each stage.
+  const BEST_TYPES = { "Lot splitter": ["Residential subdivider", "Land investor"], Homebuilder: ["Builder", "Residential subdivider"], "RV park": ["RV park / campground"], "Mobile-home park": ["Land investor", "Builder"], "Timber investor": ["Timber / forestry"], "Hunting buyer": ["Recreational / hunting"], "Conservation / CLT": ["Conservation"], "Land flipper": ["Land investor"], "Solar developer": ["Other", "Land investor"], Farmer: ["Other"] };
+  const typeFit = (p) => (BEST_TYPES[p.fields["Best Buyer"]] || []).includes(f["Buyer Type"]);
+  const fitting = parcels.filter((p) => fits(b, p) && !sentIds.has(p.id)).sort((x, y) => rank(x) - rank(y) || Number(typeFit(y)) - Number(typeFit(x)) || (Number(y.fields.Acres) || 0) - (Number(x.fields.Acres) || 0));
   const byId = Object.fromEntries(parcels.map((p) => [p.id, p]));
   const sendBtn = (p) => h("button", { class: "btn small", type: "button", onclick: async (e) => {
     e.preventDefault(); e.stopPropagation(); e.currentTarget.disabled = true;
@@ -1193,7 +1281,7 @@ async function buyerView(id) {
         f.Email ? h("a", { class: "btn", href: `mailto:${f.Email}` }, "Email") : null),
       !f.Active ? h("button", { class: "btn primary wide big", type: "button", onclick: async () => { await api(`buyers/${id}`, { method: "PATCH", body: { Active: true } }); toast("Turned on."); buyerView(id); } }, "Looks real: turn on") : null),
     h("h2", { class: "section" }, `Leads that fit (${fitting.length})`),
-    h("div", { class: "leadlist" }, fitting.length ? fitting.slice(0, 30).map((p) => h("div", { class: "fitrow" }, leadCard(p), sendBtn(p))) : h("div", { class: "card empty" }, "No leads fit this buy box right now.")),
+    h("div", { class: "leadlist" }, fitting.length ? fitting.slice(0, 30).map((p) => h("div", { class: "fitrow" }, leadCard(p), typeFit(p) ? h("span", { class: "badge green" }, "Best fit") : null, sendBtn(p))) : h("div", { class: "card empty" }, "No leads fit this buy box right now.")),
     mine.length ? [h("h2", { class: "section" }, "Already sent"),
       h("div", { class: "leadlist" }, mine.map((m) => { const p = byId[arr(m.fields.Parcel)[0]]; return h("div", { class: "fitrow" }, p ? leadCard(p) : h("div", { class: "leadcard" }, m.fields.Match || "Lead"),
         h("select", { class: "small", onchange: async (e) => { await api(`matches/${m.id}`, { method: "PATCH", body: { "Match Status": e.target.value } }); toast("Updated."); } },
@@ -1202,11 +1290,36 @@ async function buyerView(id) {
     h("div", { class: "folds" }, h("details", { class: "fold" }, h("summary", {}, h("b", {}, "Edit buy box"), h("span", {}, f["Buyer Type"] || "Edit")), form))));
 }
 
+function buyerMathCard(m) {
+  const inputs = {}; const err = h("p", { class: "form-error" });
+  const fld = (path, label, step = 1) => {
+    const val = path.reduce((o, k) => o?.[k], m);
+    const inp = h("input", { type: "number", min: 0, step, value: val ?? "" }); inputs[path.join(".")] = [path, inp];
+    return h("label", {}, h("span", {}, label), inp);
+  };
+  const counties = Object.keys(m.counties || {});
+  return h("details", { class: "card fold buyermath" }, h("summary", {}, h("b", {}, "Buyer math"), h("span", {}, `Walk-away = best buyer less ${m.roomForError}% and your fee`)),
+    h("p", { class: "muted small" }, "Each lead is valued for lot splitters, homebuilders, RV and mobile-home parks, timber and hunting buyers, solar, farmers, neighbors, flippers and conservation buyers. These numbers drive that math."),
+    h("div", { class: "formgrid" },
+      fld(["roomForError"], "Room for error (%)"), fld(["profitPct"], "Investor profit (%)"),
+      fld(["sellCostPct"], "Resale costs (%)"), fld(["splitCostPerLot"], "Cost per new lot ($)", 500),
+      fld(["timber", "Mature timber"], "Mature timber ($/acre)", 100), fld(["timber", "Mixed"], "Mixed woods timber ($/acre)", 100),
+      fld(["timber", "Young timber"], "Young timber ($/acre)", 100), fld(["rvLandPerSite"], "RV park land per site ($)", 100),
+      fld(["mhLandPerSite"], "Mobile-home land per site ($)", 100), fld(["solarLease"], "Solar lease ($/acre/yr)", 10)),
+    h("h4", {}, "By county"),
+    h("div", { class: "formgrid" }, counties.flatMap((c) => [fld(["counties", c, "homePrice"], `${c}: new home price ($)`, 5000), fld(["counties", c, "rec"], `${c}: hunting land ($/acre)`, 100)])),
+    h("button", { class: "btn primary", type: "button", onclick: async () => {
+      err.textContent = ""; const out = JSON.parse(JSON.stringify(m));
+      for (const [path, inp] of Object.values(inputs)) { if (inp.value === "") continue; let o = out; path.slice(0, -1).forEach((k) => { o[k] = o[k] || {}; o = o[k]; }); o[path[path.length - 1]] = Number(inp.value); }
+      try { await api("pricing/model", { method: "POST", body: out }); toast("Saved. Tap Recalculate all leads to apply it."); pricingView(); } catch (x) { err.textContent = x.message; }
+    } }, "Save"), err);
+}
+
 // ---------- Pricing: price per acre by county and size, your offer percentage
 async function pricingView(note) {
   mount(shell("", loading()));
   let data; try { data = await api("pricing"); } catch (e) { return mount(shell("Pricing", errorBox(e))); }
-  const { rates, settings } = data;
+  const { rates, settings, model } = data;
   const pct = h("input", { type: "number", min: 0, max: 100, step: 1, value: settings.offerPct || "", placeholder: "e.g. 40" });
   const fee = h("input", { type: "number", min: 0, step: 500, value: settings.fee || "", placeholder: "e.g. 10000" });
   const example = h("p", { class: "muted small" });
@@ -1270,6 +1383,7 @@ async function pricingView(note) {
     h("p", { class: "muted" }, "Every new lead gets a market value and a target offer from these numbers. They're marked as estimates until you change them on the lead. Callers never see prices."),
     note || null,
     offerCard,
+    model ? buyerMathCard(model) : null,
     h("div", { class: "card" }, h("h3", {}, "Price per acre"), h("div", { class: "rates" }, rateRows), addForm),
     h("div", { class: "card" }, h("h3", {}, "Update your existing leads"), h("p", { class: "muted small" }, "After changing rates or your percentage. Leads you priced yourself are never changed."), recalc, recalcOut)));
 }

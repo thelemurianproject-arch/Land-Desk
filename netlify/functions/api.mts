@@ -4,6 +4,9 @@ import { loginBlocked, loginFailed } from "../../lib/throttle.mts";
 import { newCode, codeId, codeIdsFor, hashCode, checkCode, makeSession, readSession, cookieFrom, setCookie, clearCookie, isSetupCode, normalizeCode } from "../../lib/session.mts";
 import { T, list, get, update, create, createMany, updateMany, remove, q, ConfigError } from "../../lib/airtable.mts";
 import { estimate, needsPricing, SET_BY_YOU, DEFAULTS, type Rate, type Settings } from "../../lib/pricing.mts";
+import { priceLead } from "../../lib/leadprice.mts";
+import { mergeConfig, valueBuyers, factsFrom } from "../../lib/valuation.mts";
+import { lookupFacts, FACT_FIELDS, setByYou, sourceText } from "../../lib/landfacts.mts";
 import {
   SkipConfigError, SkipApiError, skipConfigured, monthlyLimit, MAX_CREDITS_PER_LEAD,
   lookup, dncCheck, digits as digitsOf, buildQuery, pickPerson, candidates, decide, otherPhonesText, type Query,
@@ -31,7 +34,17 @@ async function loadPricing() {
   const rates: Rate[] = rateRecs.map((r) => ({ id: r.id, ...r.fields }));
   const val = (name: string) => Number(setRecs.find((r) => r.fields.Name === name)?.fields.Value) || 0;
   const settings: Settings = { ...DEFAULTS, offerPct: val("Offer %"), fee: val("Assignment fee") };
-  return { rates, settings, buyers, setRecs, rateRecs };
+  const modelRow = setRecs.find((r) => r.fields.Name === "Buyer model");
+  let saved: any = null; try { saved = modelRow?.fields.Config ? JSON.parse(modelRow.fields.Config) : null; } catch { saved = null; }
+  const cfg = mergeConfig(saved);
+  return { rates, settings, buyers, setRecs, rateRecs, cfg, modelRow };
+}
+const CLOSED_STAGES = ["Assigned to buyer", "Acquired for CLT", "Dead / pass"];
+// Write only what changed.
+function changed(cur: Record<string, any>, next: Record<string, any>) {
+  const d: Record<string, any> = {};
+  for (const [k, v] of Object.entries(next)) if ((cur[k] ?? null) !== (v ?? null) && !(v === "" && cur[k] == null)) d[k] = v;
+  return d;
 }
 const setupPrint = () => createHash("sha256").update(normalizeCode(process.env.SETUP_CODE || "")).digest("hex").slice(0, 12);
 const pause = (ms: number) => new Promise((r) => setTimeout(r, ms));
@@ -456,8 +469,8 @@ export default async (req: Request, context: Context) => {
       if (pc) for (const f of parcels) {
         const fromFile = Number(f["Est. Market Value"]) || undefined;
         if (f["Target Offer"]) continue;
-        const est = estimate(f, pc.rates, pc.settings, pc.buyers, fromFile);
-        if (est) { Object.assign(f, est); priced++; }
+        const est = priceLead(f, pc.rates, pc.settings, pc.buyers, pc.cfg, fromFile);
+        if (est["Est. Market Value"]) { Object.assign(f, est); priced++; }
       }
       const made = parcels.length ? await createMany(T.parcels, parcels) : [];
       return json({ created: made.length, owners: madeOwners.length, skipped, priced, parcelIds: made.map((r: any) => r.id) });
@@ -471,7 +484,18 @@ export default async (req: Request, context: Context) => {
     if (resource === "parcels" && id && method === "PATCH") {
       const fields = pick(await body(req), PARCEL_EDITABLE);
       if ("Est. Market Value" in fields || "Target Offer" in fields) fields["Price Source"] = SET_BY_YOU;
-      const rec = await update(T.parcels, id, fields);
+      const factKeys = Object.keys(fields).filter((k) => FACT_FIELDS.includes(k));
+      const touchesPrice = factKeys.length || ["Acres", "County", "State"].some((k) => k in fields);
+      let rec = await update(T.parcels, id, fields);
+      if (factKeys.length) {
+        const auto = String(rec.fields["Facts Source"] || "").split("\n").find((l: string) => !l.startsWith("Set by you:")) || null;
+        rec = await update(T.parcels, id, { "Facts Source": sourceText(auto, [...setByYou(rec.fields["Facts Source"]), ...factKeys]) });
+      }
+      if (touchesPrice && !CLOSED_STAGES.includes(rec.fields.Status)) {
+        const pc = await loadPricing();
+        const d = changed(rec.fields, priceLead(rec.fields, pc.rates, pc.settings, pc.buyers, pc.cfg));
+        if (Object.keys(d).length) rec = await update(T.parcels, id, d);
+      }
       return json({ record: rec });
     }
 
@@ -487,7 +511,7 @@ export default async (req: Request, context: Context) => {
     if (resource === "pricing") {
       if (!id && method === "GET") {
         const pc = await loadPricing();
-        return json({ rates: pc.rates, settings: pc.settings });
+        return json({ rates: pc.rates, settings: pc.settings, model: pc.cfg });
       }
       if (id === "settings" && method === "POST") {
         const b = await body(req);
@@ -511,20 +535,55 @@ export default async (req: Request, context: Context) => {
         const rec = await create(T.rates, { ...f, Rate: `${f.County ? f.County + " " : ""}${f.State} ${f["Min Acres"]}-${f["Max Acres"] ?? "+"} ac` });
         return json({ record: rec });
       }
+      if (id === "model" && method === "POST") {
+        const b = await body(req);
+        const cfg = mergeConfig(b);
+        for (const k of ["profitPct", "sellCostPct", "roomForError", "solarCap"] as const) if (!(cfg[k] >= 0 && cfg[k] <= 90)) throw new HttpError(400, "Percentages must be between 0 and 90");
+        const { modelRow } = await loadPricing();
+        const Config = JSON.stringify(cfg);
+        modelRow ? await update(T.settings, modelRow.id, { Config }) : await create(T.settings, { Name: "Buyer model", Config });
+        return json({ ok: true, model: cfg });
+      }
       if (id === "rates" && sub && method === "DELETE") { await remove(T.rates, sub); return json({ ok: true }); }
       if (id === "recalc" && method === "POST") {
         const pc = await loadPricing();
-        const recs = await list(T.parcels, { fields: ["Acres", "County", "State", "Status", "Price Source", "Est. Market Value", "Target Offer"] });
+        const recs = await list(T.parcels, {});
         const ups: { id: string; fields: Record<string, any> }[] = []; let noRate = 0, mine = 0;
         for (const r of recs) {
-          if (!needsPricing(r.fields)) { if (r.fields["Price Source"] === SET_BY_YOU) mine++; continue; }
-          const est = estimate(r.fields, pc.rates, pc.settings, pc.buyers);
-          if (!est) { noRate++; continue; }
-          if (est["Est. Market Value"] !== r.fields["Est. Market Value"] || est["Target Offer"] !== r.fields["Target Offer"] || est["Price Source"] !== r.fields["Price Source"]) ups.push({ id: r.id, fields: est });
+          if (CLOSED_STAGES.includes(r.fields.Status)) continue;
+          if (r.fields["Price Source"] === SET_BY_YOU) mine++;
+          const out = priceLead(r.fields, pc.rates, pc.settings, pc.buyers, pc.cfg);
+          if (needsPricing(r.fields) && !out["Est. Market Value"]) noRate++;
+          const d = changed(r.fields, out);
+          if (Object.keys(d).length) ups.push({ id: r.id, fields: d });
         }
         await updateMany(T.parcels, ups);
         return json({ updated: ups.length, noRate, setByYou: mine });
       }
+    }
+
+    // ===== Land facts: automatic lookups from public maps =====
+    if (resource === "facts" && id === "candidates" && method === "GET") {
+      const recs = await list(T.parcels, { fields: ["Status", "APN / Parcel ID", "State", "Facts Source"] });
+      const ids = recs.filter((r) => !CLOSED_STAGES.includes(r.fields.Status) && r.fields["APN / Parcel ID"] && ["NC", "FL"].includes(String(r.fields.State || "").toUpperCase()) && !/^Auto /m.test(String(r.fields["Facts Source"] || ""))).map((r) => r.id);
+      return json({ parcelIds: ids });
+    }
+    if (resource === "facts" && id && id !== "candidates" && method === "POST") {
+      let rec = await get(T.parcels, id);
+      const r = await lookupFacts(rec.fields);
+      const mine = setByYou(rec.fields["Facts Source"]);
+      const fields: Record<string, any> = {};
+      for (const [k, v] of Object.entries(r.fields)) if (!mine.includes(k)) fields[k] = v;
+      const today = new Date().toISOString().slice(0, 10);
+      const auto = r.found.length ? `Auto ${today}: ${r.found.join(", ")}${r.notes.length ? ". " + r.notes.join(" ") : ""}` : `Auto ${today}: nothing found. ${r.notes.join(" ")}`;
+      fields["Facts Source"] = sourceText(auto, mine);
+      rec = await update(T.parcels, id, fields);
+      if (!CLOSED_STAGES.includes(rec.fields.Status)) {
+        const pc = await loadPricing();
+        const d = changed(rec.fields, priceLead(rec.fields, pc.rates, pc.settings, pc.buyers, pc.cfg));
+        if (Object.keys(d).length) rec = await update(T.parcels, id, d);
+      }
+      return json({ record: rec, found: r.found, notes: r.notes });
     }
 
     if (resource === "buyers" && !id && method === "GET") {

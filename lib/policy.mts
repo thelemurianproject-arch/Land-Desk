@@ -47,7 +47,7 @@ export const PARCEL_EDITABLE = [
   "Subdividable", "Buildable / Perc OK", "Terrain", "Contract Price", "Assignment Fee Target",
   "Contract Assignable", "Contract Expiration", "Notes", "Owner", "Target County",
   "Assigned Caller", "Call Attempts", "Last Call Date", "Next Call Date", "Last Call Outcome",
-  "Caller Notes",
+  "Caller Notes", "Access", "Sewer & Water", "Wet Ground %", "Cover", "Busy Road", "Substation Miles", "Latitude", "Longitude",
 ];
 
 export const OWNER_EDITABLE = [

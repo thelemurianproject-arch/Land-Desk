@@ -42,8 +42,32 @@ const tracerfyReplies = {
     return Array.isArray(b) ? b.map(one) : one(b);
   },
 };
+// ---- fake public map services (a 40-acre square near Lillington with a paved road along the south edge)
+const SQ = { w: -78.8, s: 35.4, e: -78.8 + 0.00443, n: 35.4 + 0.003611 };
+const SQ_RING = [[SQ.w, SQ.s], [SQ.e, SQ.s], [SQ.e, SQ.n], [SQ.w, SQ.n], [SQ.w, SQ.s]];
+let mapCalls = [];
+const mapReply = (u, init) => {
+  const h = u.hostname; mapCalls.push(h);
+  if (h === "services.nconemap.gov") {
+    const where = u.searchParams.get("where");
+    return where.includes("'9-1'") ? { type: "FeatureCollection", features: [{ type: "Feature", properties: { parno: "9-1", gisacres: 40.2 }, geometry: { type: "Polygon", coordinates: [SQ_RING] } }] } : { type: "FeatureCollection", features: [] };
+  }
+  if (h === "hazards.fema.gov") { // flood zone covers the north quarter
+    const fs = SQ.n - (SQ.n - SQ.s) * 0.35;
+    return { type: "FeatureCollection", features: [{ properties: { FLD_ZONE: "AE", SFHA_TF: "T" }, geometry: { type: "Polygon", coordinates: [[[SQ.w - 1e-3, fs], [SQ.e + 1e-3, fs], [SQ.e + 1e-3, SQ.n + 1e-3], [SQ.w - 1e-3, SQ.n + 1e-3], [SQ.w - 1e-3, fs]]] } }, { properties: { FLD_ZONE: "X", SFHA_TF: "F" }, geometry: null }] };
+  }
+  if (h === "www.mrlc.gov") return { features: [{ properties: { PALETTE_INDEX: 42 } }] };
+  if (h === "geo.fas.usda.gov") return { results: [] };
+  if (h === "overpass-api.de") return { elements: [
+    { type: "way", tags: { highway: "tertiary" }, geometry: [{ lat: SQ.s - 0.00008, lon: SQ.w - 0.001 }, { lat: SQ.s - 0.00008, lon: SQ.e + 0.001 }] },
+    { type: "way", tags: { highway: "footway" }, geometry: [{ lat: SQ.n + 0.00005, lon: SQ.w }, { lat: SQ.n + 0.00005, lon: SQ.e }] },
+    { type: "node", tags: { power: "substation" }, lat: 35.4 + 0.0145, lon: -78.8 } ] };
+  return null;
+};
 globalThis.fetch = async (url, init = {}) => {
   const u = new URL(url);
+  const m = mapReply(u, init);
+  if (m) return new Response(JSON.stringify(m), { status: 200 });
   if (u.hostname === "tracerfy.com") {
     assert.equal(init.headers.Authorization, "Bearer tf-test");
     const b = JSON.parse(init.body);
@@ -74,7 +98,7 @@ globalThis.fetch = async (url, init = {}) => {
   return ok({ records: body.records.map((r) => {
     const id = r.id || (`recNEW${Object.keys(tbl).length + (++n)}` + "00000000000000").slice(0, 17);
     if (method === "POST") { tbl[id] = { ...r.fields }; db[table] = tbl; }
-    return { id, fields: r.fields };
+    return { id, fields: method === "PATCH" ? { ...tbl[r.id] } : r.fields }; // Airtable returns the whole record
   }) });
 };
 
@@ -763,4 +787,108 @@ test("pricing API: settings, rates, upload prices new leads, manual prices are n
   setUser({ id: "u1", email: "caller@example.com", roles: ["caller"] });
   const q = await (await call("queue")).json();
   for (const r of q.records) assert.ok(!("Target Offer" in r.fields) && !("Est. Market Value" in r.fields));
+});
+
+// ---------- buyer types and land facts ----------
+import { valueBuyers, bestBuyer, DEFAULT_CONFIG } from "../lib/valuation.mts";
+import { osmSummarize, frontageFeet, samplePoints, coverFromClasses, apnVariants, flCountyNo } from "../lib/landfacts.mts";
+const HR = [
+  { County: "Harnett", State: "NC", "Min Acres": 0, "Max Acres": 1, "Price per Acre": 50000 },
+  { County: "Harnett", State: "NC", "Min Acres": 1, "Max Acres": 5, "Price per Acre": 25000 },
+  { County: "Harnett", State: "NC", "Min Acres": 5, "Max Acres": 20, "Price per Acre": 15000 },
+  { County: "Harnett", State: "NC", "Min Acres": 20, "Max Acres": 50, "Price per Acre": 9500 },
+  { County: "Harnett", State: "NC", "Min Acres": 50, "Max Acres": 100, "Price per Acre": 7500 },
+  { County: "Harnett", State: "NC", "Min Acres": 100, "Max Acres": null, "Price per Acre": 5000 },
+];
+const lead = { County: "Harnett", State: "NC", Acres: 40 };
+const by = (vals, k) => vals.find((v) => v.key === k);
+test("buyer types: a 40-acre tract on a paved road is a lot-splitter deal", () => {
+  const v = valueBuyers(lead, { access: "Paved road", frontage: 600, cover: "Mixed", wetPct: 0 }, HR, DEFAULT_CONFIG);
+  const s = by(v, "splitter");
+  assert.ok(s.fits); assert.match(s.why, /3 lots of about 13.3 ac/);
+  assert.ok(s.value > 300000 && s.value < 420000, String(s.value));
+  assert.equal(bestBuyer(v).key, "splitter");
+  assert.equal(by(v, "builder").fits, false); // no sewer
+  assert.ok(by(v, "timber").value < s.value && by(v, "hunting").value < s.value);
+});
+test("buyer types: the same land landlocked is a timber or hunting sale, worth far less", () => {
+  const v = valueBuyers(lead, { access: "Landlocked", cover: "Mature timber" }, HR, DEFAULT_CONFIG);
+  assert.equal(by(v, "splitter").fits, false);
+  const b = bestBuyer(v);
+  assert.ok(["hunting", "timber", "neighbor"].includes(b.key), b.key);
+  assert.ok(b.value < 250000, String(b.value));
+});
+test("buyer types: sewer unlocks the homebuilder; cleared land near a substation unlocks solar", () => {
+  const sewer = valueBuyers(lead, { access: "Paved road", frontage: 800, utilities: "Public sewer" }, HR, DEFAULT_CONFIG);
+  const b = by(sewer, "builder"); assert.ok(b.fits && b.value > 800000, String(b.value)); // 90 lots x $9,900
+  const solar = valueBuyers(lead, { access: "Dirt road", cover: "Cleared", substationMi: 1.2, wetPct: 5 }, HR, DEFAULT_CONFIG);
+  assert.ok(by(solar, "solar").fits); assert.ok(by(solar, "farmer").fits);
+  const far = valueBuyers(lead, { cover: "Cleared", substationMi: 4 }, HR, DEFAULT_CONFIG);
+  assert.equal(by(far, "solar").fits, false);
+});
+test("buyer types: tiny lots go to neighbors and flippers; frontage limits the split", () => {
+  const v = valueBuyers({ County: "Pasco", State: "FL", Acres: 0.08 }, { access: "Paved road" }, [{ County: "Pasco", State: "FL", "Min Acres": 0, "Max Acres": 1, "Price per Acre": 100000 }], DEFAULT_CONFIG);
+  assert.equal(bestBuyer(v).key, "neighbor"); assert.ok(by(v, "flipper").fits);
+  const narrow = valueBuyers(lead, { access: "Paved road", frontage: 150 }, HR, DEFAULT_CONFIG);
+  assert.equal(by(narrow, "splitter").fits, false); assert.match(by(narrow, "splitter").why, /150 ft/);
+});
+test("land facts: frontage, access, busy road, substation and cover from map data", () => {
+  const ring = [[0, 0], [0.004, 0], [0.004, 0.004], [0, 0.004], [0, 0]].map(([x, y]) => [-78.8 + x, 35.4 + y]);
+  const road = [[-78.801, 35.39995], [-78.795, 35.39995]];
+  const ft = frontageFeet([ring], [road]);
+  assert.ok(ft > 1150 && ft < 1400, String(ft)); // ~363 m side = ~1,190 ft, plus a little at the corners
+  const o = osmSummarize([ring], [-78.798, 35.402], [
+    { type: "way", tags: { highway: "track" }, geometry: road.map(([lon, lat]) => ({ lon, lat })) },
+    { type: "node", tags: { power: "substation" }, lat: 35.4165, lon: -78.798 } ]);
+  assert.equal(o.access, "Dirt road"); assert.equal(o.busyRoad, false); assert.ok(o.substationMi > 0.9 && o.substationMi < 1.1);
+  const none = osmSummarize([ring], [-78.798, 35.402], []);
+  assert.equal(none.access, "Landlocked"); assert.equal(none.frontage, 0);
+  assert.ok(samplePoints([ring], 9).length >= 9);
+  assert.equal(coverFromClasses([42, 42, 41, 43, 42, 42, 90, 42, 41]).cover, "Mature timber");
+  assert.equal(coverFromClasses([82, 82, 81, 71, 82, 82, 82, 81, 42]).cover, "Cleared");
+  assert.equal(coverFromClasses([90, 95, 90, 95, 42]).wetPct, 80);
+  assert.deepEqual(apnVariants("0663-29-5137.000").slice(0, 3), ["0663-29-5137.000", "0663295137000", "0663-29-5137"]);
+  assert.equal(flCountyNo("Pasco"), 61); assert.equal(flCountyNo("Polk County"), 63);
+});
+test("land facts API: looks up a parcel, keeps your edits, and reprices from the best buyer", async () => {
+  setUser({ id: "u2", email: "boss@example.com", roles: ["manager"] });
+  db.tblwJnKjqJ3CaD4x9 = Object.fromEntries(HR.map((r, i) => [`recRATE000000000${i}`, r]));
+  db.tbl1HQtDkJiLXLLzW = { recSET00000000001: { Name: "Offer %", Value: 50 }, recSET00000000002: { Name: "Assignment fee", Value: 15000 } };
+  db.tbllhqenJ3Flre8mE = {};
+  const PID = "recFACTS000000001";
+  db.tbl95ljz29pzmCOYU[PID] = { "APN / Parcel ID": "9-1", County: "Harnett", State: "NC", Acres: 40, Status: "New lead" };
+  const cand = await (await call("facts/candidates")).json();
+  assert.ok(cand.parcelIds.includes(PID));
+  mapCalls = [];
+  const r = await (await call(`facts/${PID}`, { method: "POST" })).json();
+  const f = db.tbl95ljz29pzmCOYU[PID];
+  assert.ok(["services.nconemap.gov", "hazards.fema.gov", "www.mrlc.gov", "overpass-api.de"].every((h) => mapCalls.includes(h)), mapCalls.join(","));
+  assert.equal(f.Access, "Paved road"); assert.ok(f["Road Frontage (ft)"] > 1100, String(f["Road Frontage (ft)"]));
+  assert.equal(f.Cover, "Mature timber"); assert.ok(f["Wet Ground %"] >= 25 && f["Wet Ground %"] <= 42, String(f["Wet Ground %"]));
+  assert.equal(f["Flood Zone"], true); assert.ok(f["Substation Miles"] > 0.8 && f["Substation Miles"] < 1.0, String(f["Substation Miles"]));
+  assert.ok(Math.abs(f.Latitude - 35.4018) < 0.001);
+  assert.match(f["Facts Source"], /^Auto \d{4}-\d\d-\d\d: NC OneMap parcels, FEMA flood map, USGS land cover, OpenStreetMap/);
+  assert.ok(f["Best Buyer"]); assert.ok(f["Max Offer"] > 0 && f["Max Offer"] <= f["Best Buyer Price"]);
+  assert.ok(f["Target Offer"] <= f["Max Offer"]);
+  assert.ok(r.found.length === 4, JSON.stringify(r));
+  // you correct a fact: it's remembered and the next lookup leaves it alone
+  await call(`parcels/${PID}`, { method: "PATCH", body: { Access: "Landlocked" } });
+  assert.match(db.tbl95ljz29pzmCOYU[PID]["Facts Source"], /Set by you: Access/);
+  assert.notEqual(db.tbl95ljz29pzmCOYU[PID]["Best Buyer"], "Lot splitter");
+  await call(`facts/${PID}`, { method: "POST" });
+  assert.equal(db.tbl95ljz29pzmCOYU[PID].Access, "Landlocked");
+  assert.match(db.tbl95ljz29pzmCOYU[PID]["Facts Source"], /Set by you: Access/);
+  assert.ok(!(await (await call("facts/candidates")).json()).parcelIds.includes(PID));
+  // a parcel number the state map doesn't know
+  const P2 = "recFACTS000000002";
+  db.tbl95ljz29pzmCOYU[P2] = { "APN / Parcel ID": "nope", County: "Harnett", State: "NC", Acres: 20, Status: "New lead" };
+  const r2 = await (await call(`facts/${P2}`, { method: "POST" })).json();
+  assert.match(r2.notes.join(" "), /Couldn't find this parcel/);
+  // buyer model settings save and callers can't reach any of it
+  assert.equal((await call("pricing/model", { method: "POST", body: { roomForError: 15 } })).status, 200);
+  assert.equal((await (await call("pricing")).json()).model.roomForError, 15);
+  setUser({ id: "u1", email: "caller@example.com", roles: ["caller"] });
+  assert.equal((await call(`facts/${PID}`, { method: "POST" })).status, 403);
+  const q = await (await call("queue")).json();
+  for (const rec of q.records) assert.ok(!("Best Buyer" in rec.fields) && !("Max Offer" in rec.fields));
 });
