@@ -10,7 +10,7 @@ export function scanSettings(setRecs: { fields: Record<string, any> }[]) {
   const v = (n: string) => setRecs.find((r) => r.fields.Name === n)?.fields.Value;
   const minAcres = Number(v("State scan min acres")) || SCAN_DEFAULTS.minAcres;
   const perCounty = v("State scan leads per county") === 0 ? 0 : Number(v("State scan leads per county")) || SCAN_DEFAULTS.perCounty;
-  return { minAcres: Math.max(2, Math.min(1000, minAcres)), perCounty: Math.max(0, Math.min(200, perCounty)) };
+  return { minAcres: Math.max(2, Math.min(1000, minAcres)), perCounty: Math.max(0, Math.min(50, perCounty)) };
 }
 
 export type CountyResult = { county: string; vacant: number; eligible: number; created: number; error?: string; examples: string[] };

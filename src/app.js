@@ -1485,7 +1485,7 @@ function stateScanCard() {
   const box = h("div", { class: "card" }, h("p", { class: "muted" }, "Loading…"));
   api("statescan").then((cfg) => {
     const acres = h("input", { type: "number", min: 2, max: 1000, value: cfg.minAcres, inputmode: "numeric" });
-    const per = h("input", { type: "number", min: 0, max: 200, value: cfg.perCounty, inputmode: "numeric" });
+    const per = h("input", { type: "number", min: 0, max: 50, value: cfg.perCounty, inputmode: "numeric" });
     const out = h("div", { class: "scanout" });
     const save = async () => { const r = await api("statescan", { method: "POST", body: { minAcres: Number(acres.value), perCounty: Number(per.value) } }); acres.value = r.minAcres; per.value = r.perCounty; toast("Saved."); };
     const run = (county) => async (e) => {
