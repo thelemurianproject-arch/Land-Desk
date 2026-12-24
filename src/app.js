@@ -87,6 +87,7 @@ function shell(title, ...content) {
   return h("div", { class: "shell" },
     h("header", { class: "top" },
       h("div", { class: "brand" }, h("span", { class: "leaf" }, "❦"), " ", S.company),
+      factsPill(),
       h("div", { class: "clock", id: "clock" }, etClock()),
       h("a", { class: "me", href: "#/account", "aria-label": "My account" }, (S.user?.name || "?").trim().charAt(0).toUpperCase())),
     nav(),
@@ -342,7 +343,7 @@ async function todayView() {
   if (pricing?.rates && (!pricing.rates.length || !pricing.settings?.offerPct)) items.push(todo({ count: "$", title: "Set your prices", sub: "So every lead gets a market value and an offer", href: "#/pricing" }));
   const needFacts = facts?.parcelIds?.length || 0;
   if (needFacts) {
-    const card = todo({ count: needFacts, title: needFacts === 1 ? "Lead needs land facts" : "Leads need land facts", sub: "Tap to look them up from public maps", action: async () => {
+    const card = todo({ count: needFacts, title: needFacts === 1 ? "Lead needs land facts" : "Leads need land facts", sub: FJ.running ? `Looking up now: ${FJ.done} of ${FJ.total}` : "Filling in on their own (about 18 an hour). Tap to go faster", action: async () => {
       card.disabled = true; const out = h("div", { class: "tds" }); card.querySelector(".tds").replaceWith(out);
       await runFacts(facts.parcelIds, out); setTimeout(todayView, 2500);
     } });
@@ -470,6 +471,7 @@ async function leadsView() {
   sort.onchange = () => { leadsState.sort = sort.value; draw(); };
   draw();
   mount(shell("",
+    backLink(),
     h("div", { class: "pagehead" }, h("h1", {}, "Leads"), h("a", { class: "btn primary round", href: "#/new", "aria-label": "Add a lead" }, "+ Add")),
     h("div", { class: "searchrow" }, search, sort),
     chips, list,
@@ -874,25 +876,48 @@ async function lookupLand(id) {
   return a.next === "land" ? api(`facts/${id}?step=land`, { method: "POST" }) : a;
 }
 // Land facts from public maps, three leads at a time (each takes a few seconds).
-async function runFacts(parcelIds, out) {
-  const bar = h("div", { class: "bt" }, h("span", { class: "bf", style: "width:0%" }));
-  const label = h("p", { class: "muted small" }, "Looking up land facts from public maps…");
-  out.replaceChildren(bar, label);
-  let done = 0, found = 0, missed = 0, failed = 0; const queue = parcelIds.slice();
-  const worker = async () => {
-    while (queue.length) {
-      const id = queue.shift();
-      try { const r = await lookupLand(id); r.found?.length ? found++ : missed++; }
-      catch { failed++; }
-      done++; bar.firstChild.style.width = `${(done / parcelIds.length) * 100}%`;
-      label.textContent = `Land facts: ${done} of ${parcelIds.length} leads…`;
-    }
+// Land facts run as one background job for the whole app: it keeps going while you use other pages,
+// and a pill in the header shows its progress everywhere. The server also looks up 3 leads every 10 minutes.
+const FJ = { running: false, done: 0, total: 0, found: 0, missed: 0, failed: 0, queue: [], listeners: new Set() };
+function factsPill() {
+  const el = h("a", { class: "factspill", href: "#/today", id: "factspill" });
+  const paint = () => {
+    el.hidden = !FJ.running;
+    el.textContent = `Land facts ${FJ.done}/${FJ.total}`;
+    el.style.setProperty("--p", `${FJ.total ? (FJ.done / FJ.total) * 100 : 0}%`);
   };
-  await Promise.all([worker(), worker(), worker()]);
-  parcelsCache = null;
-  out.replaceChildren(h("p", { class: "small" }, `Land facts found for ${found} ${found === 1 ? "lead" : "leads"}.`,
-    missed ? ` ${missed} weren't on the state parcel map; add their facts on the lead page.` : "", failed ? ` ${failed} didn't finish; try again later.` : ""));
-  return found;
+  paint(); FJ.listeners.add(paint);
+  return el;
+}
+const fjPaint = () => FJ.listeners.forEach((f) => { try { f(); } catch {} });
+async function runFacts(parcelIds, out) {
+  const fresh = parcelIds.filter((id) => !FJ.queue.includes(id));
+  if (!FJ.running) Object.assign(FJ, { done: 0, total: 0, found: 0, missed: 0, failed: 0 });
+  FJ.queue.push(...fresh); FJ.total += fresh.length;
+  const bar = h("div", { class: "bt" }, h("span", { class: "bf", style: "width:0%" }));
+  const label = h("p", { class: "muted small" }, "Looking up land facts from public maps… You can leave this page: it keeps going.");
+  out?.replaceChildren(bar, label);
+  const paint = () => { bar.firstChild.style.width = `${FJ.total ? (FJ.done / FJ.total) * 100 : 0}%`; label.textContent = `Land facts: ${FJ.done} of ${FJ.total} leads… You can leave this page: it keeps going.`; };
+  FJ.listeners.add(paint);
+  if (FJ.running) { await new Promise((res) => { const t = setInterval(() => { if (!FJ.running) { clearInterval(t); res(); } }, 1000); }); }
+  else {
+    FJ.running = true; fjPaint();
+    const worker = async () => {
+      while (FJ.queue.length) {
+        const id = FJ.queue.shift();
+        try { const r = await lookupLand(id); r.found?.length ? FJ.found++ : FJ.missed++; }
+        catch { FJ.failed++; }
+        FJ.done++; fjPaint();
+      }
+    };
+    await Promise.all([worker(), worker(), worker()]);
+    FJ.running = false; parcelsCache = null; fjPaint();
+    toast(`Land facts found for ${FJ.found} ${FJ.found === 1 ? "lead" : "leads"}.`);
+  }
+  FJ.listeners.delete(paint);
+  out?.replaceChildren(h("p", { class: "small" }, `Land facts found for ${FJ.found} ${FJ.found === 1 ? "lead" : "leads"}.`,
+    FJ.missed ? ` ${FJ.missed} weren't on the parcel map; add their facts on the lead page.` : "", FJ.failed ? ` ${FJ.failed} didn't finish; the app retries them on its own.` : ""));
+  return FJ.found;
 }
 
 async function runSkipTrace(parcelIds, out) {
@@ -1669,6 +1694,16 @@ async function usersView(topNote) {
 }
 
 // ---------- router
+// Remember where you came from, so pages reached from somewhere else can offer "‹ Back".
+const NAV = { prev: null, cur: location.hash };
+window.addEventListener("hashchange", () => { NAV.prev = NAV.cur; NAV.cur = location.hash; });
+const ROUTE_NAMES = { today: "Today", more: "More", findleads: "Find new leads", sources: "County scans", owners: "Owners", buyers: "Buyers", pricing: "Pricing", numbers: "Numbers", lead: "Lead", map: "Map", outreach: "Mail & texts", queue: "Calls", import: "Upload" };
+function backLink() {
+  const prev = NAV.prev || "";
+  const name = ROUTE_NAMES[prev.replace(/^#\//, "").split(/[/?]/)[0]];
+  if (!name || prev.split("?")[0] === location.hash.split("?")[0]) return null;
+  return h("a", { class: "back", href: prev, onclick: (e) => { e.preventDefault(); history.back(); } }, `‹ ${name}`);
+}
 async function route() {
   if (!S.user) return loginScreen();
   const [path, id] = location.hash.replace(/^#\//, "").split("?")[0].split("/");

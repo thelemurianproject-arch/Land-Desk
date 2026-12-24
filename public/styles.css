@@ -412,3 +412,8 @@ details.login > summary .lc3 { font-weight: 400; }
 /* ---------- GIS map ---------- */
 .gismap { height: 62vh; min-height: 320px; border-radius: 14px; overflow: hidden; border: 1px solid var(--sand-2); margin: 0.5rem 0; }
 .leaflet-control-layers { font: inherit; font-size: 0.9rem; }
+
+/* ---------- background land-facts job */
+.factspill { margin-left: auto; margin-right: .5rem; font-size: .8rem; font-weight: 700; color: var(--forest, #24402f); text-decoration: none; padding: .3rem .65rem; border-radius: 999px; white-space: nowrap;
+  background: linear-gradient(90deg, #ffd84d var(--p, 0%), #f4ecd8 var(--p, 0%)); }
+.factspill[hidden] { display: none; }
