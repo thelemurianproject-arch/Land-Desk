@@ -335,3 +335,26 @@ select.small { width: auto; padding: 0.4rem; font-size: 0.85rem; }
 .foldbody { padding: 0 1rem 1rem; display: grid; gap: 0.5rem; }
 .srcrow { display: flex; justify-content: space-between; align-items: center; gap: 0.75rem; padding: 0.4rem 0; border-top: 1px solid var(--sand-2); }
 .srcrow:first-child { border-top: 0; }
+
+/* ---------- Mail & texts ---------- */
+.seg { display: grid; grid-template-columns: 1fr 1fr; background: var(--sand-2); border-radius: 12px; padding: 4px; margin-bottom: 1rem; }
+.seg button { font: inherit; font-weight: 700; border: 0; background: transparent; padding: 0.55rem; border-radius: 9px; color: var(--muted); cursor: pointer; display: flex; justify-content: center; gap: 0.4rem; align-items: center; }
+.seg button.on { background: #fff; color: var(--forest); box-shadow: var(--shadow); }
+.seg .count { background: var(--gold); color: #fff; border-radius: 99px; font-size: 0.75rem; padding: 0 0.45rem; }
+.hero .herohead { display: flex; align-items: center; gap: 0.6rem; }
+.hero h2 { margin: 0; font-size: 1.3rem; }
+.hero .dot { width: 12px; height: 12px; border-radius: 50%; background: var(--muted); flex: none; }
+.hero.on .dot { background: var(--green); box-shadow: 0 0 0 4px #d7ecd9; }
+.hero.test .dot { background: var(--gold); box-shadow: 0 0 0 4px #f6e7c3; }
+.hero.off .dot { background: #b9b3a6; box-shadow: 0 0 0 4px var(--sand-2); }
+.hero p { margin: 0.5rem 0 0; }
+.bignum { display: flex; align-items: baseline; gap: 0.5rem; margin: 0.75rem 0 0.25rem; }
+.bignum b { font-family: Georgia, serif; font-size: 2.4rem; color: var(--forest); line-height: 1; }
+.bignum span { color: var(--muted); }
+.timeline { display: flex; align-items: center; gap: 0.4rem; margin: 0.5rem 0 0.75rem; }
+.timeline > div:not(.gap) { flex: 1; background: var(--sand-2); border-radius: 12px; padding: 0.6rem 0.4rem; text-align: center; display: grid; }
+.timeline > div span { font-size: 0.78rem; color: var(--muted); }
+.timeline .gap { font-size: 0.72rem; color: var(--muted); white-space: nowrap; }
+details.card > summary { font-weight: 700; color: var(--forest); cursor: pointer; }
+.textitem .bubble { margin: 0.5rem 0; }
+.textitem.sent { opacity: 0.6; }

@@ -625,82 +625,107 @@ function newLeadView() {
 }
 
 // ---------- Mail & Texts (manager only)
+// ---------- Mail & texts: where things stand, and one button
+let outreachTab = "mail";
+function statusHero(tone, title, line, ...rest) {
+  return h("div", { class: `card hero ${tone}` }, h("div", { class: "herohead" }, h("span", { class: "dot", "aria-hidden": "true" }), h("h2", {}, title)), line ? h("p", {}, line) : null, ...rest);
+}
 async function outreachView() {
-  mount(shell("Mail & Texts", loading()));
+  mount(shell("", loading()));
   let mail, texts, replies;
   try { [mail, texts, replies] = await Promise.all([api("mail/status"), api("texts/queue"), api("texts/replies").catch(() => ({ items: [] }))]); }
-  catch (e) { return mount(shell("Mail & Texts", errorBox(e))); }
-
-  // Mail
-  const mailOut = h("div");
-  const mailCard = !mail.configured
-    ? h("div", { class: "card warn" }, h("h2", {}, "Mail: connect Lob"),
+  catch (e) { return mount(shell("Mail & texts", errorBox(e))); }
+  const NETLIFY_ENV = "https://app.netlify.com/projects/aboriginallandmanagement/configuration/env";
+  const body = h("div");
+  const tabs = h("div", { class: "seg" });
+  const drawTabs = () => tabs.replaceChildren(
+    h("button", { type: "button", class: outreachTab === "mail" ? "on" : "", onclick: () => { outreachTab = "mail"; draw(); } }, "Mail"),
+    h("button", { type: "button", class: outreachTab === "texts" ? "on" : "", onclick: () => { outreachTab = "texts"; draw(); } }, "Texts", replies.items.length ? h("span", { class: "count" }, replies.items.length) : null));
+  const how = h("div", { class: "card" }, h("h3", {}, "How mail works"),
+    h("div", { class: "timeline" },
+      h("div", {}, h("b", {}, "Letter"), h("span", {}, "right away")),
+      h("div", { class: "gap" }, "3 weeks"),
+      h("div", {}, h("b", {}, "Postcard"), h("span", {}, "reminder")),
+      h("div", { class: "gap" }, "3½ weeks"),
+      h("div", {}, h("b", {}, "Postcard"), h("span", {}, "last one"))),
+    h("p", { class: "muted small" }, "Goes to owners whose lead is Ready to contact or Contacted and who have a mailing address. Owners on Do Not Call still get mail. It stops when they're interested or not interested, or when you tick No Mail on the owner."));
+  const drawMail = () => {
+    const out = h("div");
+    if (!mail.configured) return [
+      statusHero("off", "Mail is off", "Letters and postcards go out on their own once Lob (the mailing service) is connected."),
+      h("details", { class: "notesfold card" }, h("summary", {}, "How to turn mail on"),
         h("ol", {},
-          h("li", {}, "Make an account at lob.com. Start with the TEST key (it begins with test_): nothing is printed or charged."),
-          h("li", {}, "In Netlify → Environment variables, add LOB_API_KEY (tick Contains secret values)."),
-          h("li", {}, "Add MAIL_FROM_ADDRESS, your return address, written like: 123 Main St, Tampa, FL 33601"),
-          h("li", {}, "Optional: MAIL_MONTHLY_PIECES (default 100) and MAIL_AUTOSEND=on to send every morning automatically."),
-          h("li", {}, "Redeploy, then come back here.")))
-    : h("div", { class: "card" }, h("h2", {}, "Mail"),
-        mail.testMode ? h("p", { class: "note" }, "TEST MODE: Lob is using a test key. Pieces show up in your Lob dashboard but are not printed or mailed.") : null,
-        h("p", {}, `Sequence: letter → postcard 3 weeks later → postcard 3½ weeks after that. Stops when the owner is contacted, opts out, or the lead moves on.`),
-        h("p", {}, h("b", {}, `${mail.due} owners`), ` have a piece due now. This month: ${mail.used} of ${mail.limit} pieces.`),
-        h("p", { class: "muted small" }, mail.autosend ? "Automatic sending is ON (every morning about 9am Eastern)." : "Automatic sending is OFF. Use the button, or set MAIL_AUTOSEND=on in Netlify."),
-        mail.due ? h("button", { class: "btn primary", type: "button", onclick: async (e) => {
-          e.currentTarget.disabled = true; mailOut.textContent = "Sending…";
-          let sent = 0, failed = [];
-          for (let i = 0; i < 20; i++) {
-            try { const r = await api("mail/run", { method: "POST" }); sent += r.sent.length; failed.push(...r.failed); mailOut.textContent = `Sent ${sent}…`; if (!r.sent.length || !r.remaining) break; }
-            catch (x) { failed.push({ owner: "", error: x.message }); break; }
-          }
-          mailOut.replaceChildren(h("p", {}, `Sent ${sent} pieces.`), failed.length ? h("ul", {}, failed.map((f) => h("li", { class: "form-error" }, `${f.owner ? f.owner + ": " : ""}${f.error}`))) : null);
-        } }, "Send due mail now") : null, mailOut);
-
-  // Texts
-  const textCard = !texts.enabled
-    ? h("div", { class: "card warn" }, h("h2", {}, "Texts: switched off"),
-        h("p", {}, "Texting stays off until you turn it on. Before you do:"),
+          h("li", {}, "Make an account at ", h("a", { href: "https://www.lob.com", target: "_blank", rel: "noopener" }, "lob.com"), ", then open ", h("a", { href: "https://dashboard.lob.com/settings/api-keys", target: "_blank", rel: "noopener" }, "API Keys"), " and copy the secret Test key (starts with test_)."),
+          h("li", {}, "In ", h("a", { href: NETLIFY_ENV, target: "_blank", rel: "noopener" }, "Netlify environment variables"), ", add LOB_API_KEY with that key."),
+          h("li", {}, "Add MAIL_FROM_ADDRESS, your return address, written like: 123 Main St, Tampa, FL 33601."),
+          h("li", {}, "Ask Claude to redeploy. Test mode builds the letters without printing or charging."))),
+      how];
+    const send = mail.due ? h("button", { class: "btn primary wide big", type: "button", onclick: async (e) => {
+      const b = e.currentTarget; b.disabled = true; b.textContent = "Sending…";
+      let sent = 0; const failed = [];
+      for (let i = 0; i < 20; i++) {
+        try { const r = await api("mail/run", { method: "POST" }); sent += r.sent.length; failed.push(...r.failed); b.textContent = `Sent ${sent}…`; if (!r.sent.length || !r.remaining) break; }
+        catch (x) { failed.push({ owner: "", error: x.message }); break; }
+      }
+      b.remove();
+      out.replaceChildren(h("div", { class: "card done" }, h("div", { class: "big" }, "✓"), h("p", {}, `Sent ${sent} ${sent === 1 ? "piece" : "pieces"}.`),
+        failed.length ? h("ul", { class: "small" }, failed.map((f) => h("li", { class: "form-error" }, `${f.owner ? f.owner + ": " : ""}${f.error}`))) : null));
+    } }, `Send ${mail.due} now`) : null;
+    return [
+      statusHero(mail.testMode ? "test" : "on", mail.testMode ? "Mail is in test mode" : "Mail is on",
+        mail.testMode ? "Letters are built in your Lob dashboard but not printed or mailed. Switch to your live key when they look right." : null,
+        h("div", { class: "bignum" }, h("b", {}, mail.due), h("span", {}, mail.due === 1 ? "piece ready to send" : "pieces ready to send")),
+        send, out,
+        h("p", { class: "muted small" }, `This month: ${mail.used} of ${mail.limit}. Automatic sending is ${mail.autosend ? "on (every morning around 9am Eastern)" : "off"}.`)),
+      how];
+  };
+  const drawTexts = () => {
+    const list = [];
+    if (!texts.enabled) list.push(
+      statusHero("off", "Texting is off", "Cold texts stay off until your attorney approves them and the phone carriers approve your number."),
+      h("details", { class: "notesfold card" }, h("summary", {}, "How to turn texting on"),
         h("ol", {},
           h("li", {}, "Get your attorney's OK for texting offers to buy land in NC and FL."),
-          h("li", {}, "Make a Twilio account, buy a local number, create a Messaging Service and finish A2P 10DLC registration (needs your EIN)."),
-          h("li", {}, "In Netlify add TWILIO_ACCOUNT_SID, TWILIO_AUTH_TOKEN (secret), TWILIO_MESSAGING_SERVICE_SID, TEXT_SENDER_NAME (your first name)."),
-          h("li", {}, "In Twilio, set the Messaging Service's incoming-message webhook to https://aboriginallandmanagement.netlify.app/hooks/sms"),
-          h("li", {}, "Set TEXTING_ENABLED=true and redeploy.")))
-    : h("div", { class: "card" }, h("h2", {}, `Texts ready to send: ${texts.items.length}`),
-        h("p", { class: "muted small" }, "Only owners whose number you cleared for Do Not Call, who got a letter at least 5 days ago, and who haven't opted out or replied. Two texts at most, 7 days apart. Every text says who we are and how to stop."),
-        !texts.configured ? h("p", { class: "form-error" }, "Twilio settings are missing in Netlify.") : null,
-        !texts.hoursOK ? h("p", { class: "note" }, "Outside texting hours (11am to 8pm Eastern). Come back then.") : null,
-        texts.items.map((it) => {
-          const res = h("div");
-          const btn = h("button", { class: "btn primary", type: "button", disabled: texts.hoursOK && texts.configured ? null : true, onclick: async () => {
-            btn.disabled = true;
-            try { await api(`texts/send/${it.ownerId}`, { method: "POST", body: { parcelId: it.parcelId } }); card.classList.add("sent"); res.textContent = "Sent ✓"; btn.remove(); }
-            catch (x) { res.replaceChildren(h("span", { class: "form-error" }, x.message)); btn.disabled = false; }
-          } }, it.n === 1 ? "Send text" : "Send follow-up");
-          const card = h("div", { class: "textitem" },
-            h("div", {}, h("b", {}, it.owner || "Owner"), ` · ${it.phone} · ${it.label || ""}`),
-            h("p", { class: "bubble" }, it.body), h("div", { class: "row" }, btn, res));
-          return card;
-        }));
-
-  const replyCard = h("div", { class: "card" }, h("h2", {}, `Replies: ${replies.items.length}`),
-    replies.items.length ? null : h("p", { class: "muted" }, "No text replies yet. STOP replies are opted out automatically and don't show here."),
-    replies.items.map((r) => {
-      const box = h("textarea", { rows: 2, placeholder: "Type your reply…" });
-      const res = h("div");
-      return h("div", { class: "textitem" },
-        h("div", {}, h("b", {}, r.owner || "Owner"), ` · ${r.phone} · ${r.status || ""}`),
-        h("p", { class: "bubble in" }, r.reply),
-        box,
+          h("li", {}, "Make a Twilio account, buy a local number, and finish the carrier registration (A2P 10DLC, needs your EIN)."),
+          h("li", {}, "In ", h("a", { href: NETLIFY_ENV, target: "_blank", rel: "noopener" }, "Netlify environment variables"), ", add TWILIO_ACCOUNT_SID, TWILIO_AUTH_TOKEN, TWILIO_MESSAGING_SERVICE_SID and TEXT_SENDER_NAME."),
+          h("li", {}, "In Twilio, point incoming messages to https://aboriginallandmanagement.netlify.app/hooks/sms."),
+          h("li", {}, "Add TEXTING_ENABLED with the value true, then ask Claude to redeploy."))));
+    else {
+      const ready = texts.configured && texts.hoursOK;
+      list.push(statusHero(ready ? "on" : "test", `${texts.items.length} ${texts.items.length === 1 ? "text" : "texts"} ready`,
+        !texts.configured ? "Twilio settings are missing in Netlify." : !texts.hoursOK ? "Texts go out from 11am to 8pm Eastern. Come back then." : "Each one is a person tapping Send. Two texts at most, a week apart, and every text says how to stop."));
+      list.push(...texts.items.map((it) => {
+        const res = h("span", { class: "muted small" });
+        const btn = h("button", { class: "btn primary", type: "button", disabled: ready ? null : true, onclick: async () => {
+          btn.disabled = true;
+          try { await api(`texts/send/${it.ownerId}`, { method: "POST", body: { parcelId: it.parcelId } }); card.classList.add("sent"); res.textContent = "Sent ✓"; btn.remove(); }
+          catch (x) { res.replaceChildren(h("span", { class: "form-error" }, x.message)); btn.disabled = false; }
+        } }, it.n === 1 ? "Send" : "Send follow-up");
+        const card = h("div", { class: "card textitem" },
+          h("div", { class: "lc1" }, h("b", {}, niceName(it.owner) || "Owner"), h("span", { class: "muted small" }, it.phone)),
+          h("p", { class: "bubble" }, it.body), h("div", { class: "row" }, btn, res));
+        return card;
+      }));
+    }
+    list.push(h("h2", { class: "section" }, `Replies (${replies.items.length})`));
+    list.push(replies.items.length ? replies.items.map((r) => {
+      const box = h("textarea", { rows: 2, placeholder: "Write back…" });
+      const res = h("span", { class: "muted small" });
+      return h("div", { class: "card textitem" },
+        h("div", { class: "lc1" }, h("b", {}, niceName(r.owner) || "Owner"), h("span", { class: "muted small" }, r.phone)),
+        h("p", { class: "bubble in" }, r.reply), box,
         h("div", { class: "row" }, h("button", { class: "btn", type: "button", onclick: async (e) => {
           const b = e.currentTarget; b.disabled = true;
           try { await api(`texts/reply/${r.ownerId}`, { method: "POST", body: { text: box.value } }); res.textContent = "Sent ✓"; box.value = ""; }
           catch (x) { res.replaceChildren(h("span", { class: "form-error" }, x.message)); }
           b.disabled = false;
         } }, "Send reply"), res));
-    }));
-
-  mount(shell("Mail & Texts", mailCard, textCard, replyCard));
+    }) : h("p", { class: "muted" }, "No replies yet. Anyone who texts STOP is opted out for you and doesn't show here."));
+    return list;
+  };
+  const draw = () => { drawTabs(); body.replaceChildren(...(outreachTab === "mail" ? drawMail() : drawTexts())); };
+  draw();
+  mount(shell("", h("a", { class: "back", href: "#/more" }, "‹ More"), h("div", { class: "pagehead" }, h("h1", {}, "Mail & texts")), tabs, body));
 }
 
 // ---------- Skip-trace agent (manager only)
