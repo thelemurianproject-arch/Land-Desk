@@ -1485,18 +1485,31 @@ function stateScanCard() {
   const box = h("div", { class: "card" }, h("p", { class: "muted" }, "Loading…"));
   api("statescan").then((cfg) => {
     const acres = h("input", { type: "number", min: 2, max: 1000, value: cfg.minAcres, inputmode: "numeric" });
-    const per = h("input", { type: "number", min: 0, max: 50, value: cfg.perCounty, inputmode: "numeric" });
+    const per = h("input", { type: "number", min: 0, max: 1000, value: cfg.perCounty, inputmode: "numeric" });
     const out = h("div", { class: "scanout" });
     const save = async () => { const r = await api("statescan", { method: "POST", body: { minAcres: Number(acres.value), perCounty: Number(per.value) } }); acres.value = r.minAcres; per.value = r.perCounty; toast("Saved."); };
+    // Each request saves up to 50 (the 10-second limit); keep going until the county has nothing new.
     const run = (county) => async (e) => {
-      const b = e.currentTarget; b.disabled = true; const label = b.textContent; b.textContent = "Searching…";
+      const b = e.currentTarget; const label = b.textContent;
+      if (b.dataset.busy) { b.dataset.stop = "1"; b.textContent = "Stopping…"; return; }
+      b.dataset.busy = "1"; delete b.dataset.stop;
+      const line = h("p", { class: "small" }, `${county}: searching…`); out.prepend(line);
+      let added = 0, total = null;
       try {
-        const r = await api("statescan", { method: "POST", body: { county, minAcres: Number(acres.value), perCounty: Number(per.value), run: true } });
-        const x = r.results[0];
-        out.prepend(h("p", { class: "small" }, x.error ? `${county}: ${x.error}` : `${county}: ${fmtNum(x.vacant)} vacant tracts of ${r.minAcres}+ acres, ${fmtNum(x.eligible)} with out-of-state or heir owners you don't have yet. Added ${x.created}.`));
-        if (x.created) toast(`Added ${x.created} ${county} leads. Land facts fill in on their own within a few hours.`);
-      } catch (err) { out.prepend(h("p", { class: "form-error" }, err.message)); }
-      b.disabled = false; b.textContent = label;
+        while (!b.dataset.stop) {
+          b.textContent = `${county}: added ${added}${total != null ? ` of ${total}` : ""} · tap to stop`;
+          const r = await api("statescan", { method: "POST", body: { county, batch: 50 } });
+          const x = r.results[0];
+          if (x.error) { line.textContent = `${county}: ${x.error} Added ${added} before that.`; break; }
+          if (total == null) total = x.eligible;
+          added += x.created;
+          line.textContent = `${county}: ${fmtNum(x.vacant)} vacant tracts of ${r.minAcres}+ acres. Added ${fmtNum(added)} of ${fmtNum(total)} with out-of-state or heir owners.`;
+          if (!x.created || x.eligible <= x.created) break;
+        }
+        if (b.dataset.stop) line.textContent += " Stopped: tap again to add the rest.";
+        if (added) toast(`Added ${added} ${county} leads. Land facts fill in on their own over the next hours.`);
+      } catch (err) { line.textContent = `${county}: ${err.message} Added ${added} before that.`; line.className = "form-error"; }
+      delete b.dataset.busy; delete b.dataset.stop; b.textContent = label;
     };
     box.replaceChildren(
       h("p", {}, "Every Monday the app searches official county tax records (North Carolina's statewide parcel map, and the Pasco and Polk property appraiser rolls) for vacant land whose owner mails from another state or is listed as heirs or an estate. New ones are added as leads, priced, and looked up on the maps automatically."),
@@ -1504,7 +1517,7 @@ function stateScanCard() {
         h("label", { class: "field" }, h("span", {}, "Smallest tract (ac)"), acres),
         h("label", { class: "field" }, h("span", {}, "Leads per county a week"), per)),
       h("button", { class: "btn", type: "button", onclick: save }, "Save"),
-      h("p", { class: "muted small" }, "Biggest tracts come first. Set leads per county to 0 to pause. Run one now:"),
+      h("p", { class: "muted small" }, "Leads per county a week is how many the Monday run adds (0 pauses it). Tap a county to add all of its matches now, biggest first. It skips leads you already have."),
       h("div", { class: "row2" }, cfg.counties.map((c) => h("button", { class: "btn", type: "button", onclick: run(c) }, c))),
       out);
   }).catch((e) => box.replaceChildren(errorBox(e)));

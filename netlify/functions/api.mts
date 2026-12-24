@@ -586,7 +586,7 @@ export default async (req: Request, context: Context) => {
       }
       const county = String(input.county || "");
       if (!SCAN_COUNTIES.some((c) => c.county === county)) throw new HttpError(400, "Pick a county");
-      return json(await runStateScan(county));
+      return json(await runStateScan(county, input.batch != null ? Number(input.batch) : undefined));
     }
 
     if (resource === "buyers" && !id && method === "GET") {

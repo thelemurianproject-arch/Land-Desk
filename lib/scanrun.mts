@@ -10,14 +10,16 @@ export function scanSettings(setRecs: { fields: Record<string, any> }[]) {
   const v = (n: string) => setRecs.find((r) => r.fields.Name === n)?.fields.Value;
   const minAcres = Number(v("State scan min acres")) || SCAN_DEFAULTS.minAcres;
   const perCounty = v("State scan leads per county") === 0 ? 0 : Number(v("State scan leads per county")) || SCAN_DEFAULTS.perCounty;
-  return { minAcres: Math.max(2, Math.min(1000, minAcres)), perCounty: Math.max(0, Math.min(50, perCounty)) };
+  return { minAcres: Math.max(2, Math.min(1000, minAcres)), perCounty: Math.max(0, Math.min(1000, perCounty)) };
 }
 
 export type CountyResult = { county: string; vacant: number; eligible: number; created: number; error?: string; examples: string[] };
 
-export async function runStateScan(onlyCounty?: string): Promise<{ results: CountyResult[]; minAcres: number; perCounty: number }> {
+export async function runStateScan(onlyCounty?: string, batch?: number): Promise<{ results: CountyResult[]; minAcres: number; perCounty: number }> {
   const pc = await loadPricing();
-  const { minAcres, perCounty } = scanSettings(pc.setRecs);
+  const { minAcres, perCounty: weekly } = scanSettings(pc.setRecs);
+  // One request can save about 50 leads inside the 10-second limit; the app repeats requests to add more.
+  const perCounty = batch != null ? Math.max(1, Math.min(50, Number(batch) || 50)) : weekly;
   const today = new Date().toLocaleDateString("en-CA", { timeZone: "America/New_York" });
   const existing = await list(T.parcels, { fields: ["County", "APN / Parcel ID"], max: 20000 });
   const seen = new Set(existing.map((r) => dupKey(String(r.fields.County || ""), String(r.fields["APN / Parcel ID"] || ""))).filter(Boolean));

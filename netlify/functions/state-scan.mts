@@ -1,7 +1,8 @@
 // Mondays before the weekly county scan: adds vacant acreage with out-of-state or heir owners
-// from official parcel records (NC OneMap; Pasco and Polk property appraiser rolls). One county per run keeps each run short.
+// from official parcel records (NC OneMap; Pasco and Polk property appraiser rolls). One county per run.
 import type { Config } from "@netlify/functions";
-import { runStateScan } from "../../lib/scanrun.mts";
+import { runStateScan, scanSettings } from "../../lib/scanrun.mts";
+import { loadPricing } from "../../lib/pricingload.mts";
 import { SCAN_COUNTIES } from "../../lib/statescan.mts";
 
 export default async () => {
@@ -9,9 +10,18 @@ export default async () => {
   const slot = Math.floor(new Date().getUTCMinutes() / 12);
   const c = SCAN_COUNTIES[slot];
   if (!c) return new Response("no county");
+  const started = Date.now();
   try {
-    const r = await runStateScan(c.county);
-    for (const x of r.results) console.log(`state-scan ${x.county}: ${x.vacant} vacant, ${x.eligible} eligible, ${x.created} added${x.error ? `, error: ${x.error}` : ""}`);
+    let left = scanSettings((await loadPricing()).setRecs).perCounty, added = 0;
+    // Scheduled runs get 30 seconds: add the week's leads in batches of 50 while there's time.
+    while (left > 0 && Date.now() - started < 18000) {
+      const r = await runStateScan(c.county, Math.min(50, left));
+      const x = r.results[0];
+      if (x?.error) { console.log(`state-scan ${c.county}: ${x.error}`); break; }
+      added += x?.created || 0; left -= x?.created || 0;
+      if (!x?.created) break;
+    }
+    console.log(`state-scan ${c.county}: ${added} added`);
   } catch (e: any) {
     console.error("state-scan:", e?.message);
   }
