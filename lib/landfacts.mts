@@ -129,7 +129,11 @@ export async function findParcel(p: Record<string, any>): Promise<{ rings: Ring[
     const j = await getJSON(`${SOURCES.ncParcels}?${qs({ where, outFields: "parno,altparno,gisacres,improvval,struct,parusedesc", returnGeometry: true, outSR: 4326, resultRecordCount: 10, f: "geojson" })}`, {}, 8500);
     const feats = j?.features || []; if (!feats.length) return null;
     const want = Number(p.Acres) || 0;
-    const f = feats.slice().sort((a: any, b: any) => Math.abs((Number(a.properties?.gisacres) || 0) - want) - Math.abs((Number(b.properties?.gisacres) || 0) - want))[0];
+    // Split tracts share a number ("130529 0035", "130529 0035 02"...): the exact number wins, then the closest acreage.
+    const norm = (v: unknown) => String(v ?? "").trim().split(/[^0-9A-Za-z]+/).filter(Boolean).join(" ");
+    const exact = (f: any) => norm(f.properties?.altparno) === tokens.join(" ") || norm(f.properties?.parno) === tokens.join(" ");
+    const gap = (f: any) => Math.abs((Number(f.properties?.gisacres) || 0) - want);
+    const f = feats.slice().sort((a: any, b: any) => Number(exact(b)) - Number(exact(a)) || gap(a) - gap(b))[0];
     const pr = f.properties || {};
     const building = String(pr.struct || "").toUpperCase() === "Y" || Number(pr.improvval) > 0;
     return { rings: ringsFromGeoJSON(f.geometry), acres: Number(pr.gisacres) || undefined, source: "NC OneMap parcels", building, use: String(pr.parusedesc || "").replace(/\s+/g, " ").trim() };

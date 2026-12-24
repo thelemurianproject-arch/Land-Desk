@@ -51,7 +51,7 @@ const mapReply = (u, init) => {
   if (h === "services.nconemap.gov") {
     const where = u.searchParams.get("where");
     if (where.includes("cntyname='Harnett' AND altparno LIKE '080654%0142%'")) return { type: "FeatureCollection", features: [
-      { type: "Feature", properties: { parno: "0664-07-6780.000", altparno: "080654    0142 02", gisacres: 2.1 }, geometry: { type: "Polygon", coordinates: [SQ_RING] } },
+      { type: "Feature", properties: { parno: "0664-07-6780.000", altparno: "080654    0142 02", gisacres: 58 }, geometry: { type: "Polygon", coordinates: [SQ_RING] } },
       { type: "Feature", properties: { parno: "0664-07-6780.000", altparno: "080654    0142", gisacres: 53.5, improvval: 85000, parusedesc: " RURAL HOME SITE -  SINGLE FAMILY RESIDENTIAL" }, geometry: { type: "Polygon", coordinates: [SQ_RING] } }] };
     return where.includes("altparno LIKE '9%1%'") ? { type: "FeatureCollection", features: [{ type: "Feature", properties: { parno: "9-1", gisacres: 40.2 }, geometry: { type: "Polygon", coordinates: [SQ_RING] } }] } : { type: "FeatureCollection", features: [] };
   }
