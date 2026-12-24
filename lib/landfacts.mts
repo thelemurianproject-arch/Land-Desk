@@ -112,15 +112,22 @@ export function frontageFeet(rings: Ring[], lines: Pt[][], near = 25): number {
 }
 
 // ---------- 1. parcel boundary
-export async function findParcel(p: Record<string, any>): Promise<{ rings: Ring[]; acres?: number; source: string } | null> {
+export async function findParcel(p: Record<string, any>): Promise<{ rings: Ring[]; acres?: number; source: string; building?: boolean; use?: string } | null> {
   const apns = apnVariants(p["APN / Parcel ID"]); const st = String(p.State || "").toUpperCase(); const county = String(p.County || "").replace(/\s+county$/i, "").trim();
   if (!apns.length) return null;
   const list = apns.map(sq).join(",");
   if (st === "NC") {
-    const where = `(parno IN (${list}) OR altparno IN (${list}) OR nparno IN (${list}))${county ? ` AND UPPER(cntyname)=${sq(county.toUpperCase())}` : ""}`;
-    const j = await getJSON(`${SOURCES.ncParcels}?${qs({ where, outFields: "parno,gisacres", returnGeometry: true, outSR: 4326, f: "geojson" })}`, {}, 3500);
-    const f = j?.features?.[0]; if (!f) return null;
-    return { rings: ringsFromGeoJSON(f.geometry), acres: Number(f.properties?.gisacres) || undefined, source: "NC OneMap parcels" };
+    // Counties format numbers differently (Harnett stores "080654    0142 01"), so also match the digits loosely.
+    const tokens = String(p["APN / Parcel ID"]).trim().split(/[^0-9A-Za-z]+/).filter(Boolean);
+    const like = tokens.length ? ` OR altparno LIKE ${sq(tokens.join("%") + "%")} OR parno LIKE ${sq(tokens.join("%") + "%")}` : "";
+    const where = `(parno IN (${list}) OR altparno IN (${list}) OR nparno IN (${list})${like})${county ? ` AND UPPER(cntyname)=${sq(county.toUpperCase())}` : ""}`;
+    const j = await getJSON(`${SOURCES.ncParcels}?${qs({ where, outFields: "parno,altparno,gisacres,improvval,struct,parusedesc", returnGeometry: true, outSR: 4326, resultRecordCount: 10, f: "geojson" })}`, {}, 3500);
+    const feats = j?.features || []; if (!feats.length) return null;
+    const want = Number(p.Acres) || 0;
+    const f = feats.slice().sort((a: any, b: any) => Math.abs((Number(a.properties?.gisacres) || 0) - want) - Math.abs((Number(b.properties?.gisacres) || 0) - want))[0];
+    const pr = f.properties || {};
+    const building = String(pr.struct || "").toUpperCase() === "Y" || Number(pr.improvval) > 0;
+    return { rings: ringsFromGeoJSON(f.geometry), acres: Number(pr.gisacres) || undefined, source: "NC OneMap parcels", building, use: String(pr.parusedesc || "").replace(/\s+/g, " ").trim() };
   }
   if (st === "FL") {
     const co = flCountyNo(county);
@@ -215,6 +222,8 @@ export async function lookupFacts(p: Record<string, any>): Promise<LookupResult>
   const rings = parcel.rings, c = centroid(rings);
   const fields: Record<string, any> = { Latitude: Math.round(c[1] * 1e6) / 1e6, Longitude: Math.round(c[0] * 1e6) / 1e6 };
   if (!(Number(p.Acres) > 0) && parcel.acres) fields.Acres = Math.round(parcel.acres * 100) / 100;
+  else if (parcel.acres && Number(p.Acres) > 0 && Math.abs(parcel.acres - Number(p.Acres)) / Number(p.Acres) > 0.1) notes.push(`State map shows ${parcel.acres} acres (your list says ${p.Acres}).`);
+  if (parcel.building) notes.push(`County records show a building on this parcel${parcel.use ? ` (${parcel.use.toLowerCase()})` : ""}: check that it's vacant land.`);
   const pts = samplePoints(rings, 60), coverPts = samplePoints(rings, 9);
   const [fl, lc, os] = await Promise.allSettled([floodShare(rings, pts), landCover(coverPts), osmFacts(rings, c)]);
   let wet = 0;

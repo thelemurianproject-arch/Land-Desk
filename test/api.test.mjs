@@ -50,6 +50,9 @@ const mapReply = (u, init) => {
   const h = u.hostname; mapCalls.push(h);
   if (h === "services.nconemap.gov") {
     const where = u.searchParams.get("where");
+    if (where.includes("altparno LIKE '080654%0142%'")) return { type: "FeatureCollection", features: [
+      { type: "Feature", properties: { parno: "0664-07-6780.000", altparno: "080654    0142 02", gisacres: 2.1 }, geometry: { type: "Polygon", coordinates: [SQ_RING] } },
+      { type: "Feature", properties: { parno: "0664-07-6780.000", altparno: "080654    0142", gisacres: 53.5, improvval: 85000, parusedesc: " RURAL HOME SITE -  SINGLE FAMILY RESIDENTIAL" }, geometry: { type: "Polygon", coordinates: [SQ_RING] } }] };
     return where.includes("'9-1'") ? { type: "FeatureCollection", features: [{ type: "Feature", properties: { parno: "9-1", gisacres: 40.2 }, geometry: { type: "Polygon", coordinates: [SQ_RING] } }] } : { type: "FeatureCollection", features: [] };
   }
   if (h === "hazards.fema.gov") { // flood zone covers the north quarter
@@ -879,6 +882,14 @@ test("land facts API: looks up a parcel, keeps your edits, and reprices from the
   assert.equal(db.tbl95ljz29pzmCOYU[PID].Access, "Landlocked");
   assert.match(db.tbl95ljz29pzmCOYU[PID]["Facts Source"], /Set by you: Access/);
   assert.ok(!(await (await call("facts/candidates")).json()).parcelIds.includes(PID));
+  // Harnett-style number: matched loosely, closest acreage wins, buildings and acreage gaps flagged
+  const P3 = "recFACTS000000003";
+  db.tbl95ljz29pzmCOYU[P3] = { "APN / Parcel ID": "080654 0142", County: "Harnett", State: "NC", Acres: 60, Status: "New lead" };
+  const r3 = await (await call(`facts/${P3}`, { method: "POST" })).json();
+  assert.ok(r3.found.includes("NC OneMap parcels"), JSON.stringify(r3));
+  assert.match(r3.notes.join(" "), /53.5 acres \(your list says 60\)/);
+  assert.match(r3.notes.join(" "), /building on this parcel \(rural home site/);
+  assert.match(db.tbl95ljz29pzmCOYU[P3]["Facts Source"], /check that it's vacant land/);
   // a parcel number the state map doesn't know
   const P2 = "recFACTS000000002";
   db.tbl95ljz29pzmCOYU[P2] = { "APN / Parcel ID": "nope", County: "Harnett", State: "NC", Acres: 20, Status: "New lead" };
