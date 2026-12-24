@@ -718,9 +718,13 @@ test("pricing: picks the county and size rate, falls back to statewide, none out
 test("pricing: market value, offer percentage, and the buyer cap", () => {
   const p = { County: "Harnett", State: "NC", Acres: 60 };
   const e = estimate(p, RATES, { offerPct: 40, fee: 0 }, []);
+  // 60 ac sits between the 0–20 (anchor 10 ac, $9,000) and 20–100 (anchor 44.7 ac, $5,000) rates -> clamps to $5,000 past 44.7 ac
   assert.equal(e["Est. Market Value"], 300000);
   assert.equal(e["Target Offer"], 120000);
-  assert.match(e["Price Source"], /Estimate: Harnett County, 20–100 acres at \$5,000\/acre · offer 40%/);
+  assert.match(e["Price Source"], /Estimate: about \$5,000\/acre \(Harnett County, 20–100 acres rate\) · offer 40%/);
+  // smooth between ranges: value always rises with size, no cliff at the 20-acre edge
+  const v = (ac) => estimate({ County: "Harnett", State: "NC", Acres: ac }, RATES, { offerPct: 40, fee: 0 }, [])["Est. Market Value"];
+  assert.ok(v(19.5) < v(20.5) && v(20.5) < v(30) && v(30) < v(60));
   const buyer = { fields: { "Buyer Name": "B", Active: true, "Target States / Counties": "Harnett", "Min Acres": 20, "Max Acres": 400, "Max Price per Acre": 2000 } };
   const capped = estimate(p, RATES, { offerPct: 40, fee: 20000 }, [buyer]);
   assert.equal(capped["Target Offer"], 100000); // 60 ac x $2,000 - $20,000 fee

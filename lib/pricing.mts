@@ -46,6 +46,29 @@ export function bestBuyerPerAcre(buyers: Buyer[], p: Record<string, any>): numbe
   return best;
 }
 
+// Price per acre for this lead. Rates are anchored at the middle of each size range and blended smoothly
+// between neighbouring ranges (on a log scale), so a 20.5-acre tract isn't priced very differently from a 19.5-acre one.
+const mid = (r: Rate) => {
+  const lo = Number(r["Min Acres"]) || 0; const hi = r["Max Acres"] == null ? null : Number(r["Max Acres"]);
+  if (hi == null) return Math.max(lo * 1.5, lo + 1);
+  return lo > 0 ? Math.sqrt(lo * hi) : hi / 2;
+};
+export function perAcre(rates: Rate[], county: unknown, state: unknown, acres: number): { price: number; label: string } | null {
+  const hit = pickRate(rates, county, state, acres);
+  if (!hit) return null;
+  const st = norm(state);
+  const group = rates.filter((r) => Number(r["Price per Acre"]) > 0 && norm(r.County) === norm(hit.County) && (!r.State || !st || norm(r.State) === st))
+    .map((r) => ({ r, m: mid(r) })).sort((a, b) => a.m - b.m);
+  const where = hit.County ? `${hit.County} County` : (hit.State || "statewide");
+  let lo = group[0], hi = group[group.length - 1];
+  if (acres <= lo.m) return { price: Number(lo.r["Price per Acre"]), label: `${where}, ${bandText(lo.r)} rate` };
+  if (acres >= hi.m) return { price: Number(hi.r["Price per Acre"]), label: `${where}, ${bandText(hi.r)} rate` };
+  for (let i = 0; i < group.length - 1; i++) if (acres >= group[i].m && acres <= group[i + 1].m) { lo = group[i]; hi = group[i + 1]; break; }
+  const t = Math.log(acres / lo.m) / Math.log(hi.m / lo.m);
+  const price = Math.round(Number(lo.r["Price per Acre"]) + t * (Number(hi.r["Price per Acre"]) - Number(lo.r["Price per Acre"])));
+  return { price, label: `${where}, between the ${bandText(lo.r)} and ${bandText(hi.r)} rates` };
+}
+
 // Returns the fields to write, or null when there's nothing to estimate.
 export function estimate(p: Record<string, any>, rates: Rate[], s: Settings, buyers: Buyer[], marketFromFile?: number) {
   const acres = Number(p.Acres) || 0;
@@ -53,18 +76,18 @@ export function estimate(p: Record<string, any>, rates: Rate[], s: Settings, buy
   let market = Number(marketFromFile) || 0; let source = "";
   if (market) source = "Market value from your list";
   else {
-    const r = pickRate(rates, p.County, p.State, acres);
-    if (!r) return null;
-    market = round100(acres * Number(r["Price per Acre"]));
-    source = `Estimate: ${r.County ? r.County + " County" : (r.State || "statewide")}, ${bandText(r)} at $${Number(r["Price per Acre"]).toLocaleString("en-US")}/acre`;
+    const pa = perAcre(rates, p.County, p.State, acres);
+    if (!pa) return null;
+    market = round100(acres * pa.price);
+    source = `Estimate: about $${pa.price.toLocaleString("en-US")}/acre (${pa.label})`;
   }
   const out: Record<string, any> = { "Est. Market Value": market, "Price Source": source };
   if (s.offerPct > 0) {
     let offer = round100(market * (s.offerPct / 100));
-    const perAcre = bestBuyerPerAcre(buyers, p);
-    if (perAcre) {
-      const cap = round100(perAcre * acres - (s.fee || 0));
-      if (cap > 0 && cap < offer) { offer = cap; out["Price Source"] += ` · offer capped by your best buyer ($${perAcre.toLocaleString("en-US")}/acre less your fee)`; }
+    const best = bestBuyerPerAcre(buyers, p);
+    if (best) {
+      const cap = round100(best * acres - (s.fee || 0));
+      if (cap > 0 && cap < offer) { offer = cap; out["Price Source"] += ` · offer capped by your best buyer ($${best.toLocaleString("en-US")}/acre less your fee)`; }
     }
     out["Target Offer"] = offer;
     out["Price Source"] += ` · offer ${s.offerPct}%`;
