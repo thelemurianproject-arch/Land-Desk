@@ -20,6 +20,9 @@ function h(tag, attrs = {}, ...kids) {
 }
 const $app = () => document.getElementById("app");
 function mount(...nodes) { const a = $app(); a.replaceChildren(...nodes); window.scrollTo(0, 0); }
+// Let builders pass null/false for "nothing here" without it showing up as text.
+const _rc = Element.prototype.replaceChildren;
+Element.prototype.replaceChildren = function (...n) { return _rc.apply(this, n.flat(Infinity).filter((x) => x != null && x !== false)); };
 
 // ---------- state
 const S = { user: null, role: null, company: "[Company]", callback: "[callback number]", missing: [] };
@@ -69,7 +72,7 @@ const TABS = {
   manager: [["#/today", "Today", "☀"], ["#/leads", "Leads", "▦"], ["#/queue", "Calls", "☎"], ["#/more", "More", "☰"]],
   caller: [["#/queue", "Calls", "☎"], ["#/scripts", "Script", "✎"]],
 };
-const MORE_PATHS = ["more", "owners", "buyers", "outreach", "sources", "users", "account", "numbers", "import", "skiptrace", "hot", "new", "scripts"];
+const MORE_PATHS = ["more", "owners", "owner", "buyers", "outreach", "sources", "users", "account", "numbers", "import", "skiptrace", "hot", "new", "scripts"];
 function nav() {
   const here = (location.hash.replace(/^#\//, "").split("?")[0].split("/")[0]) || "";
   const tabs = TABS[S.role === "manager" ? "manager" : "caller"];
@@ -316,7 +319,7 @@ async function todayView() {
     } });
     items.push(card);
   }
-  if (findPhones) items.push(todo({ count: findPhones, title: findPhones === 1 ? "Owner needs a phone number" : "Owners need a phone number", sub: st?.configured ? "Run the skip trace" : "Add your Tracerfy key first", href: "#/skiptrace" }));
+  if (findPhones) items.push(todo({ count: findPhones, title: findPhones === 1 ? "Owner needs a phone number" : "Owners need a phone number", sub: st?.configured ? "Run the skip trace" : "Add your Tracerfy key first", href: "#/owners?f=check" }));
   if (pullsLeft) items.push(todo({ count: pullsLeft, title: pullsLeft === 1 ? "County record to pull by hand" : "County records to pull by hand", sub: "From this week's scan", href: "#/sources" }));
   if (mail?.configured && mail.due) items.push(todo({ count: mail.due, title: mail.due === 1 ? "Letter ready to send" : "Letters ready to send", sub: "Mail & texts", href: "#/outreach" }));
   mount(shell("",
@@ -338,10 +341,9 @@ function moreView() {
   mount(shell("More",
     h("div", { class: "morelist" },
       row("#/import", "⇪", "Upload a list", "Add leads from a spreadsheet"),
-      row("#/skiptrace", "🔎", "Find phone numbers", "Skip trace and Do Not Call checks"),
       row("#/hot", "★", "Interested owners", "Leads your callers sent you")),
     h("div", { class: "morelist" },
-      row("#/owners", "👤", "Owners", "Phone numbers, Do Not Call, opt-outs"),
+      row("#/owners", "👤", "Owners and phone numbers", "Find numbers, Do Not Call, approvals"),
       row("#/buyers", "🤝", "Buyers", "Who buys what, and matches"),
       row("#/outreach", "✉", "Mail & texts", "Letters, postcards and texts"),
       row("#/sources", "🗺", "County scans", "Weekly search and hand pulls"),
@@ -925,19 +927,123 @@ async function hotView() {
       : h("div", { class: "card empty" }, "No hot leads yet.")));
 }
 
+// ---------- Owners: one page for phone numbers, Do Not Call and approvals
+const OWNER_FILTERS = [
+  ["waiting", "Waiting for your OK", (f) => f["Skip Trace Status"] === "Clean - needs approval" && f["DNC Status"] !== "Clear" && !f["Opted Out"]],
+  ["check", "To check", (f) => !f["Opted Out"] && !["Clean - needs approval", "No match", "No phone found"].includes(f["Skip Trace Status"]) && (!f.Phone || !f["DNC Status"] || f["DNC Status"] === "Not checked")],
+  ["cleared", "Cleared", (f) => f["DNC Status"] === "Clear" && !f["Opted Out"]],
+  ["blocked", "Blocked", (f) => !!f["Opted Out"] || ["On DNC list", "Litigator flag"].includes(f["DNC Status"])],
+  ["all", "All", () => true],
+];
+let ownersState = { f: "", q: "", shown: 40 };
+function ownerBadge(f) {
+  if (f["Opted Out"]) return ["Do not call", "red"];
+  if (f["DNC Status"] === "Litigator flag") return ["Litigator", "red"];
+  if (f["DNC Status"] === "On DNC list") return ["On Do Not Call", "red"];
+  if (f["DNC Status"] === "Clear") return ["Cleared", "green"];
+  if (f["Skip Trace Status"] === "Clean - needs approval") return ["Waiting for your OK", "gold"];
+  if (["No match", "No phone found"].includes(f["Skip Trace Status"])) return ["No number found", "grey"];
+  if (!f.Phone) return ["Needs a phone", "plain"];
+  return ["Not checked yet", "plain"];
+}
 async function ownersView() {
-  mount(shell("Owners", loading()));
-  let recs; try { recs = (await api("owners")).records; } catch (e) { return mount(shell("Owners", errorBox(e))); }
-  const search = h("input", { type: "search", placeholder: "Search owners…" });
-  const list = h("div");
+  const want = new URLSearchParams(location.hash.split("?")[1] || "").get("f");
+  if (want && OWNER_FILTERS.some(([k]) => k === want)) ownersState.f = want;
+  mount(shell("", loading()));
+  let recs, st, cand;
+  try { [recs, st, cand] = await Promise.all([api("owners").then((d) => d.records), api("skiptrace/status").catch(() => null), api("skiptrace/candidates").catch(() => null)]); }
+  catch (e) { return mount(shell("Owners", errorBox(e))); }
+  if (!ownersState.f) ownersState.f = recs.some((r) => OWNER_FILTERS[0][2](r.fields)) ? "waiting" : "check";
+  const search = h("input", { type: "search", placeholder: "Search owner name or phone", value: ownersState.q });
+  const chips = h("div", { class: "chiprow" });
+  const action = h("div");
+  const list = h("div", { class: "leadlist" });
   const draw = () => {
-    const s = search.value.toLowerCase();
-    list.replaceChildren(...recs.filter((r) => !s || JSON.stringify(r.fields).toLowerCase().includes(s)).map((o) =>
-      h("details", { class: "card" }, h("summary", {}, `${o.fields["Owner Name"] || "(no name)"} · DNC: ${o.fields["DNC Status"] || "Not checked"}${o.fields["Skip Trace Status"] ? " · " + o.fields["Skip Trace Status"] : ""}${o.fields["Opted Out"] ? " · OPTED OUT" : ""}${o.fields["No Mail"] ? " · NO MAIL" : ""}`),
-        ownerCard(o, ownersView))));
+    const q = ownersState.q.toLowerCase();
+    const base = recs.filter((r) => !q || [r.fields["Owner Name"], r.fields.Phone, r.fields["Mailing Address"]].join(" ").toLowerCase().includes(q));
+    chips.replaceChildren(...OWNER_FILTERS.map(([k, label, test]) => h("button", { type: "button", class: "chipbtn" + (ownersState.f === k ? " on" : ""), onclick: () => { ownersState.f = k; ownersState.shown = 40; draw(); } },
+      label, h("span", {}, base.filter((r) => test(r.fields)).length))));
+    const test = OWNER_FILTERS.find(([k]) => k === ownersState.f)[2];
+    const R = base.filter((r) => test(r.fields));
+    // The one big action for this filter.
+    action.replaceChildren();
+    if (ownersState.f === "waiting" && R.length) {
+      let armed = false;
+      const b = h("button", { class: "btn primary wide big", type: "button", onclick: async () => {
+        if (!armed) { armed = true; b.textContent = `Tap again to approve all ${R.length}`; return; }
+        b.disabled = true;
+        try { const r = await api("skiptrace/approve", { method: "POST" }); toast(`${r.approved} approved. ${r.moved} leads sent to callers.`); parcelsCache = null; ownersState.f = "cleared"; ownersView(); }
+        catch (x) { toast(x.message, "bad"); b.disabled = false; }
+      } }, `Approve all ${R.length}`);
+      action.append(h("div", { class: "card actioncard" }, h("p", {}, "These numbers passed the national and state Do Not Call lists and the litigator list. Approving sends their leads to your callers. Check the land is empty first."), b));
+    }
+    if (ownersState.f === "check") {
+      const ids = cand?.parcelIds || [];
+      if (!st?.configured) action.append(h("div", { class: "card actioncard" }, h("p", {}, "To find phone numbers and check Do Not Call lists, add your Tracerfy key in Netlify (TRACERFY_API_KEY).")));
+      else if (ids.length) {
+        const out = h("div");
+        const b = h("button", { class: "btn primary wide big", type: "button", onclick: async () => {
+          b.disabled = true; b.textContent = "Working…";
+          await runSkipTrace(ids, out); b.remove();
+          out.append(h("button", { class: "btn wide", type: "button", onclick: () => { ownersState.f = "waiting"; ownersView(); } }, "See who's waiting for your OK"));
+        } }, `Find numbers and check ${ids.length} ${ids.length === 1 ? "owner" : "owners"}`);
+        action.append(h("div", { class: "card actioncard" },
+          h("p", {}, "Finds a phone number for owners who don't have one, and checks every number against the Do Not Call lists. Flagged numbers are blocked for you."),
+          h("p", { class: "muted small" }, `Up to ${st.perLead} credits per owner. This month: ${st.used} of ${st.limit} used.`), b, out));
+      }
+    }
+    const empty = { waiting: "Nobody is waiting for your OK.", check: "Everyone has been checked.", cleared: "No cleared owners yet.", blocked: "Nobody is blocked." }[ownersState.f] || "No owners match.";
+    list.replaceChildren(...(R.length ? R.slice(0, ownersState.shown).map((r) => {
+      const f = r.fields; const [badge, tone] = ownerBadge(f); const n = arr(f.Parcels).length;
+      return h("a", { class: "leadcard", href: `#/owner/${r.id}` },
+        h("div", { class: "lc1" }, h("b", {}, niceName(f["Owner Name"]) || "No name"), h("span", { class: `badge ${tone}` }, badge)),
+        h("div", { class: "lc2" }, f.Phone || h("span", { class: "muted" }, "No phone")),
+        h("div", { class: "lc3" }, `${n} ${n === 1 ? "lead" : "leads"}`, f["No Mail"] ? " · No mail" : "", f["Mailing Address"] ? ` · ${f["Mailing Address"]}` : ""));
+    }) : [h("div", { class: "card empty" }, q ? "No owners match your search." : empty)]),
+    R.length > ownersState.shown ? h("button", { class: "btn wide", type: "button", onclick: () => { ownersState.shown += 40; draw(); } }, `Show more (${R.length - ownersState.shown} left)`) : null);
   };
-  search.oninput = draw; draw();
-  mount(shell("Owners", approveBanner(ownersView), h("p", { class: "note" }, "Only DNC Status = Clear can be dialed. Opted-out owners are never called again."), h("div", { class: "filters" }, search), list));
+  search.oninput = () => { ownersState.q = search.value; draw(); };
+  draw();
+  mount(shell("",
+    h("a", { class: "back", href: "#/more" }, "‹ More"),
+    h("div", { class: "pagehead" }, h("h1", {}, "Owners")),
+    h("div", { class: "searchrow one" }, search), chips, action, list));
+}
+// One owner: who they are, one next step, details folded.
+async function ownerView(id) {
+  mount(shell("", loading()));
+  let recs; try { recs = (await api("owners")).records; } catch (e) { return mount(shell("Owner", errorBox(e))); }
+  const o = recs.find((r) => r.id === id); if (!o) return mount(shell("Owner", h("div", { class: "card empty" }, "Owner not found.")));
+  const f = o.fields; const [badge, tone] = ownerBadge(f);
+  const parcels = await loadParcels().catch(() => []);
+  const theirs = parcels.filter((p) => arr(f.Parcels).includes(p.id) || arr(p.fields.Owner).includes(id));
+  const out = h("div");
+  const firstLead = theirs[0]?.id;
+  let step = null;
+  if (!f["Opted Out"]) {
+    if (f["Skip Trace Status"] === "Clean - needs approval" && f["DNC Status"] !== "Clear") step = h("button", { class: "btn primary wide big", type: "button", onclick: async (e) => {
+      e.currentTarget.disabled = true;
+      await api(`owners/${id}`, { method: "PATCH", body: { "DNC Status": "Clear" } });
+      for (const p of theirs) if (["New lead", "Researching", ""].includes(p.fields.Status || "")) await api(`parcels/${p.id}`, { method: "PATCH", body: { Status: "Ready to contact" } });
+      parcelsCache = null; toast("Approved. Their leads went to callers."); ownerView(id);
+    } }, "Approve this number");
+    else if (firstLead && (!f.Phone || !f["DNC Status"] || f["DNC Status"] === "Not checked")) step = h("button", { class: "btn primary wide big", type: "button", onclick: async (e) => {
+      e.currentTarget.disabled = true; const n = await runSkipTrace([firstLead], out); if (n) ownerView(id); else e.currentTarget.disabled = false;
+    } }, f.Phone ? "Check Do Not Call" : "Find their phone number");
+  }
+  mount(shell("",
+    h("a", { class: "back", href: "#/owners" }, "‹ Owners"),
+    h("div", { class: "leadhead" }, h("h1", {}, niceName(f["Owner Name"]) || "Owner"), h("p", {}, h("span", { class: `badge ${tone}` }, badge))),
+    h("div", { class: "card ownerbox" },
+      f.Phone ? h("a", { class: "phone", href: `tel:${String(f.Phone).replace(/[^\d+]/g, "")}` }, f.Phone) : h("span", { class: "muted" }, "No phone yet"),
+      f["Mailing Address"] ? h("div", { class: "muted small" }, f["Mailing Address"]) : null,
+      f["Other Phones"] ? h("details", { class: "notesfold" }, h("summary", {}, "Other numbers found"), h("pre", { class: "notes" }, f["Other Phones"])) : null,
+      f["Opted Out"] ? h("p", { class: "small" }, "Asked not to be called. Never call or text them. Mail still goes out unless No Mail is ticked.") : null,
+      step ? h("div", { class: "nextstep" }, step, out) : null),
+    h("h2", { class: "section" }, theirs.length === 1 ? "Their lead" : "Their leads"),
+    h("div", { class: "leadlist" }, theirs.length ? theirs.map(leadCard) : h("div", { class: "card empty" }, "No leads linked.")),
+    h("h2", { class: "section" }, "Details"),
+    h("div", { class: "folds" }, h("details", { class: "fold" }, h("summary", {}, h("b", {}, "Edit owner"), h("span", {}, [f["Owner Type"], f["Contact Status"]].filter(Boolean).join(" · ") || "Edit")), ownerCard(o, () => ownerView(id), firstLead)))));
 }
 
 async function buyersView() {
@@ -1067,7 +1173,8 @@ async function route() {
     case "lead": return manager && id ? leadView(id) : queueView();
     case "new": return manager ? newLeadView() : queueView();
     case "import": return manager ? importView() : queueView();
-    case "skiptrace": return manager ? skipTraceView() : queueView();
+    case "skiptrace": location.hash = "#/owners?f=check"; return;
+    case "owner": return manager && id ? ownerView(id) : queueView();
     case "outreach": return manager ? outreachView() : queueView();
     case "hot": return manager ? hotView() : queueView();
     case "owners": return manager ? ownersView() : queueView();

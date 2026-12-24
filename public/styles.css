@@ -317,3 +317,6 @@ textarea { margin-bottom: 0.75rem; }
 .found small { color: var(--muted); font-size: 0.84rem; }
 .btn.big { font-size: 1.1rem; padding: 0.95rem; margin-top: 0.75rem; }
 .tips { margin-top: 1.25rem; }
+.searchrow.one { grid-template-columns: 1fr; }
+.actioncard p { margin-top: 0; }
+.actioncard .btn.big { margin-top: 0.25rem; }
