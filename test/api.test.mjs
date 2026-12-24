@@ -61,6 +61,10 @@ const mapReply = (u, init) => {
       { type: "Feature", properties: { parno: "0664-07-6780.000", altparno: "080654    0142", gisacres: 53.5, improvval: 85000, parusedesc: " RURAL HOME SITE -  SINGLE FAMILY RESIDENTIAL" }, geometry: { type: "Polygon", coordinates: [SQ_RING] } }] };
     return where.includes("altparno LIKE '9%1%'") ? { type: "FeatureCollection", features: [{ type: "Feature", properties: { parno: "9-1", gisacres: 40.2, ownname: "PAT LEE", mailadd: "9 BAY ST", mcity: "TAMPA", mstate: "FL", mzip: "33602" }, geometry: { type: "Polygon", coordinates: [SQ_RING] } }] } : { type: "FeatureCollection", features: [] };
   }
+  if (h === "www25.swfwmd.state.fl.us") return { features: [
+    { attributes: { PARNO: "222601000000011000", WPARNO: "22-26-01-000000-011000", OWNNAME: "OHIO LAND LLC", MAILADD: "5 LAKE RD", MCITY: "DAYTON", MSTATE: "OH", MZIP: "45402", AREANO: 64.2, DORUSECODE: 99, SALE1_YEAR: 2001 } },
+    { attributes: { PARNO: "222601000000021030", WPARNO: "22-26-01-000000-021030", OWNNAME: "LOCAL GROVE", MSTATE: "FL", MZIP: "33830", AREANO: 40, DORUSECODE: 66 } },
+    { attributes: { PARNO: "222601000000023010", WPARNO: "22-26-01-000000-023010", OWNNAME: "BARN OWNER", MSTATE: "GA", MZIP: "30301", AREANO: 30, DORUSECODE: 60, NO_BULDNG: 2 } } ], exceededTransferLimit: false };
   if (h === "hazards.fema.gov") { // flood zone covers the north quarter
     const fs = SQ.n - (SQ.n - SQ.s) * 0.35;
     return { type: "FeatureCollection", features: [{ properties: { FLD_ZONE: "AE", SFHA_TF: "T" }, geometry: { type: "Polygon", coordinates: [[[SQ.w - 1e-3, fs], [SQ.e + 1e-3, fs], [SQ.e + 1e-3, SQ.n + 1e-3], [SQ.w - 1e-3, SQ.n + 1e-3], [SQ.w - 1e-3, fs]]] } }, { properties: { FLD_ZONE: "X", SFHA_TF: "F" }, geometry: null }] };
@@ -967,4 +971,20 @@ test("state records scan API: adds new leads once, priced, never duplicates", as
   assert.equal(again.results[0].created, 0);
   setUser({ id: "u1", email: "c@example.com", roles: ["caller"] });
   assert.equal((await call("statescan", { method: "POST", body: { county: "Harnett" } })).status, 403);
+});
+
+import { flToCommon } from "../lib/statescan.mts";
+test("state records scan: Polk from the Florida property appraiser roll", async () => {
+  setUser({ id: "u2", email: "boss@example.com", roles: ["manager"] });
+  assert.equal(ownerSignals({ mstate: null, mzip: "33830" }, 2026, "FL").outOfState, false);
+  assert.equal(ownerSignals({ mstate: "NC", mzip: "27546" }, 2026, "FL").outOfState, true);
+  assert.equal(flToCommon({ DORUSECODE: 50, AREANO: 20 }).improvval, 1); // improved agriculture isn't vacant
+  assert.equal(flToCommon({ DORUSECODE: 0, AREANO: 20 }).improvval, 0);
+  const before = Object.keys(db.tbl95ljz29pzmCOYU).length;
+  const r = await (await call("statescan", { method: "POST", body: { county: "Polk" } })).json();
+  assert.equal(r.results[0].created, 1, JSON.stringify(r)); // the Ohio owner; not the local grove or the parcel with barns
+  const p = Object.values(db.tbl95ljz29pzmCOYU).find((x) => x["APN / Parcel ID"] === "22-26-01-000000-011000");
+  assert.equal(p.State, "FL"); assert.equal(p.Acres, 64.2); assert.deepEqual(p["Target County"], ["recWnaZDjDyGOUZNb"]);
+  assert.deepEqual(p["Lead Signals"], ["Out-of-state owner", "Long-held (20+ yrs)"]);
+  assert.equal(Object.keys(db.tbl95ljz29pzmCOYU).length, before + 1);
 });

@@ -1,12 +1,12 @@
 // Mondays before the weekly county scan: adds vacant acreage with out-of-state or heir owners
-// from NC's statewide parcel map. One county per run keeps each run short.
+// from official parcel records (NC OneMap; Pasco and Polk property appraiser rolls). One county per run keeps each run short.
 import type { Config } from "@netlify/functions";
 import { runStateScan } from "../../lib/scanrun.mts";
 import { SCAN_COUNTIES } from "../../lib/statescan.mts";
 
 export default async () => {
-  // 10:05, 10:25, 10:45 UTC: Harnett, Johnston, Franklin.
-  const slot = Math.floor(new Date().getUTCMinutes() / 20);
+  // 10:05, 10:17, 10:29, 10:41, 10:53 UTC: Harnett, Johnston, Franklin, Pasco, Polk.
+  const slot = Math.floor(new Date().getUTCMinutes() / 12);
   const c = SCAN_COUNTIES[slot];
   if (!c) return new Response("no county");
   try {
@@ -18,4 +18,4 @@ export default async () => {
   return new Response("ok");
 };
 
-export const config: Config = { schedule: "5,25,45 10 * * 1" };
+export const config: Config = { schedule: "5,17,29,41,53 10 * * 1" };

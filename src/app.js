@@ -1498,7 +1498,7 @@ function stateScanCard() {
       b.disabled = false; b.textContent = label;
     };
     box.replaceChildren(
-      h("p", {}, "Every Monday the app searches North Carolina's statewide county tax records for vacant land (no building value) whose owner mails from another state or is listed as heirs or an estate. New ones are added as leads, priced, and looked up on the maps automatically."),
+      h("p", {}, "Every Monday the app searches official county tax records (North Carolina's statewide parcel map, and the Pasco and Polk property appraiser rolls) for vacant land whose owner mails from another state or is listed as heirs or an estate. New ones are added as leads, priced, and looked up on the maps automatically."),
       h("div", { class: "row2" },
         h("label", { class: "field" }, h("span", {}, "Smallest tract (ac)"), acres),
         h("label", { class: "field" }, h("span", {}, "Leads per county a week"), per)),

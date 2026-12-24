@@ -4,7 +4,7 @@
 //  - land cover and wetlands: USGS National Land Cover Database (MRLC)
 //  - roads, water and power substations: OpenStreetMap (Overpass API)
 // Every result is an estimate from maps; the manager can correct any fact on the lead page.
-import { ownerSignals } from "./statescan.mts";
+import { ownerSignals, swfLayer, SWF_PARCELS, flToCommon } from "./statescan.mts";
 import type { Facts } from "./valuation.mts";
 
 type Pt = [number, number]; // [lon, lat]
@@ -143,6 +143,13 @@ export async function findParcel(p: Record<string, any>): Promise<{ rings: Ring[
     const building = String(pr.struct || "").toUpperCase() === "Y" || Number(pr.improvval) > 0;
     return { rings: ringsFromGeoJSON(f.geometry), acres: Number(pr.gisacres) || undefined, source: "NC OneMap parcels", building, use: String(pr.parusedesc || "").replace(/\s+/g, " ").trim(), owner: pr };
   }
+  if (st === "FL" && swfLayer(county)) {
+    const where = `PARNO IN (${apns.map((a) => sq(a.replace(/[^0-9A-Za-z]/g, ""))).filter((v, i, x) => x.indexOf(v) === i).join(",")}) OR WPARNO IN (${list})`;
+    const j = await getJSON(`${SWF_PARCELS}/${swfLayer(county)}/query?${qs({ where, outFields: "PARNO,WPARNO,OWNNAME,MAILADD,MCITY,MSTATE,MZIP,AREANO,DORUSECODE,PARUSEDESC,SALE1_YEAR,NO_BULDNG", returnGeometry: true, outSR: 4326, resultRecordCount: 5, f: "geojson" })}`, {}, 8500);
+    const f = j?.features?.[0]; if (!f) return null;
+    const pr = flToCommon(f.properties || {});
+    return { rings: ringsFromGeoJSON(f.geometry), acres: Number(pr.gisacres) || undefined, source: "Florida property appraiser parcels", building: pr.improvval > 0, use: String(pr.parusedesc || "").replace(/\s+/g, " ").trim(), owner: pr };
+  }
   if (st === "FL") {
     const co = flCountyNo(county);
     const where = `${co ? `CO_NO=${co} AND ` : ""}PARCEL_ID IN (${list})`;
@@ -275,7 +282,7 @@ export async function parcelStep(p: Record<string, any>): Promise<ParcelResult> 
   else if (parcel.acres && Number(p.Acres) > 0 && Math.abs(parcel.acres - Number(p.Acres)) / Number(p.Acres) > 0.1) notes.push(`State map shows ${parcel.acres} acres (your list says ${p.Acres}).`);
   if (parcel.owner) {
     // Motivation signals from county tax records: out-of-state mailing address, heirs or estate, long-held.
-    const o = ownerSignals(parcel.owner);
+    const o = ownerSignals(parcel.owner, undefined, String(p.State || "NC").toUpperCase());
     const had: string[] = Array.isArray(p["Lead Signals"]) ? p["Lead Signals"] : [];
     const add = o.signals.filter((s) => !had.includes(s));
     if (add.length) fields["Lead Signals"] = [...had, ...add];
