@@ -61,9 +61,15 @@ const mapReply = (u, init) => {
   }
   if (h === "www.mrlc.gov") return { features: [{ properties: { PALETTE_INDEX: 42 } }] };
   if (h === "geo.fas.usda.gov") return { results: [] };
-  if (h === "overpass-api.de") return { elements: [
-    { type: "way", tags: { highway: "tertiary" }, geometry: [{ lat: SQ.s - 0.00008, lon: SQ.w - 0.001 }, { lat: SQ.s - 0.00008, lon: SQ.e + 0.001 }] },
-    { type: "way", tags: { highway: "footway" }, geometry: [{ lat: SQ.n + 0.00005, lon: SQ.w }, { lat: SQ.n + 0.00005, lon: SQ.e }] },
+  if (h === "tigerweb.geo.census.gov") { // a local road along the south edge, a walkway along the north
+    if (!u.pathname.includes("/MapServer/8/")) return { features: [] };
+    return { features: [
+      { attributes: { MTFCC: "S1400" }, geometry: { paths: [[[SQ.w - 0.001, SQ.s - 0.00008], [SQ.e + 0.001, SQ.s - 0.00008]]] } },
+      { attributes: { MTFCC: "S1710" }, geometry: { paths: [[[SQ.w, SQ.n + 0.00005], [SQ.e, SQ.n + 0.00005]]] } } ] };
+  }
+  if (h === "hydro.nationalmap.gov") return u.pathname.includes("/MapServer/6/") ? { features: [{ attributes: { ftype: 460 }, geometry: { paths: [[[SQ.w + 0.001, SQ.s - 0.001], [SQ.w + 0.001, SQ.n + 0.001]]] } }] } : { features: [] };
+  if (h === "overpass.private.coffee") return { elements: [
+    { type: "way", tags: { highway: "tertiary", surface: "asphalt" }, geometry: [{ lat: SQ.s - 0.00008, lon: SQ.w - 0.001 }, { lat: SQ.s - 0.00008, lon: SQ.e + 0.001 }] },
     { type: "node", tags: { power: "substation" }, lat: 35.4 + 0.0145, lon: -78.8 } ] };
   return null;
 };
@@ -794,7 +800,7 @@ test("pricing API: settings, rates, upload prices new leads, manual prices are n
 
 // ---------- buyer types and land facts ----------
 import { valueBuyers, bestBuyer, DEFAULT_CONFIG } from "../lib/valuation.mts";
-import { osmSummarize, frontageFeet, samplePoints, coverFromClasses, apnVariants, flCountyNo } from "../lib/landfacts.mts";
+import { osmSummarize, roadSummarize, frontageFeet, samplePoints, coverFromClasses, apnVariants, flCountyNo } from "../lib/landfacts.mts";
 const HR = [
   { County: "Harnett", State: "NC", "Min Acres": 0, "Max Acres": 1, "Price per Acre": 50000 },
   { County: "Harnett", State: "NC", "Min Acres": 1, "Max Acres": 5, "Price per Acre": 25000 },
@@ -841,12 +847,19 @@ test("land facts: frontage, access, busy road, substation and cover from map dat
   const road = [[-78.801, 35.39995], [-78.795, 35.39995]];
   const ft = frontageFeet([ring], [road]);
   assert.ok(ft > 1150 && ft < 1400, String(ft)); // ~363 m side = ~1,190 ft, plus a little at the corners
-  const o = osmSummarize([ring], [-78.798, 35.402], [
-    { type: "way", tags: { highway: "track" }, geometry: road.map(([lon, lat]) => ({ lon, lat })) },
-    { type: "node", tags: { power: "substation" }, lat: 35.4165, lon: -78.798 } ]);
-  assert.equal(o.access, "Dirt road"); assert.equal(o.busyRoad, false); assert.ok(o.substationMi > 0.9 && o.substationMi < 1.1);
-  const none = osmSummarize([ring], [-78.798, 35.402], []);
+  // Census road types: a 4WD trail is dirt; a local road is probably paved (a guess) unless OpenStreetMap says otherwise.
+  const trail = roadSummarize([ring], [{ mtfcc: "S1500", line: road }]);
+  assert.equal(trail.access, "Dirt road"); assert.equal(trail.busyRoad, false); assert.equal(trail.guessed, true);
+  const local = roadSummarize([ring], [{ mtfcc: "S1400", line: road }]);
+  assert.equal(local.access, "Paved road"); assert.equal(local.guessed, true);
+  const gravel = roadSummarize([ring], [{ mtfcc: "S1400", line: road }], { paved: [], unpaved: [road] });
+  assert.equal(gravel.access, "Dirt road"); assert.equal(gravel.guessed, false);
+  assert.equal(roadSummarize([ring], [{ mtfcc: "S1200", line: road }]).busyRoad, true);
+  assert.equal(roadSummarize([ring], [{ mtfcc: "S1820", line: road }]).access, "Landlocked"); // a bike path isn't access
+  const none = roadSummarize([ring], []);
   assert.equal(none.access, "Landlocked"); assert.equal(none.frontage, 0);
+  const o = osmSummarize([-78.798, 35.402], [{ type: "node", tags: { power: "substation" }, lat: 35.4165, lon: -78.798 }]);
+  assert.ok(o.substationMi > 0.9 && o.substationMi < 1.1);
   assert.ok(samplePoints([ring], 9).length >= 9);
   assert.equal(coverFromClasses([42, 42, 41, 43, 42, 42, 90, 42, 41]).cover, "Mature timber");
   assert.equal(coverFromClasses([82, 82, 81, 71, 82, 82, 82, 81, 42]).cover, "Cleared");
@@ -866,15 +879,17 @@ test("land facts API: looks up a parcel, keeps your edits, and reprices from the
   mapCalls = [];
   const r = await lookup(PID);
   const f = db.tbl95ljz29pzmCOYU[PID];
-  assert.ok(["services.nconemap.gov", "hazards.fema.gov", "www.mrlc.gov", "overpass-api.de"].every((h) => mapCalls.includes(h)), mapCalls.join(","));
+  assert.ok(["services.nconemap.gov", "hazards.fema.gov", "www.mrlc.gov", "tigerweb.geo.census.gov", "hydro.nationalmap.gov", "overpass.private.coffee"].every((h) => mapCalls.includes(h)), mapCalls.join(","));
   assert.equal(f.Access, "Paved road"); assert.ok(f["Road Frontage (ft)"] > 1100, String(f["Road Frontage (ft)"]));
   assert.equal(f.Cover, "Mature timber"); assert.ok(f["Wet Ground %"] >= 25 && f["Wet Ground %"] <= 42, String(f["Wet Ground %"]));
   assert.equal(f["Flood Zone"], true); assert.ok(f["Substation Miles"] > 0.8 && f["Substation Miles"] < 1.0, String(f["Substation Miles"]));
   assert.ok(Math.abs(f.Latitude - 35.4018) < 0.001);
-  assert.match(f["Facts Source"], /^Auto \d{4}-\d\d-\d\d: NC OneMap parcels, FEMA flood map, USGS land cover, OpenStreetMap/);
+  assert.match(f["Facts Source"], /^Auto \d{4}-\d\d-\d\d: NC OneMap parcels, FEMA flood map, USGS land cover, Census roads, USGS streams, OpenStreetMap power/);
+  assert.equal(f["Water Present"], true); assert.equal(f["Busy Road"], false);
+  assert.ok(!mapCalls.includes("overpass-api.de"));
   assert.ok(f["Best Buyer"]); assert.ok(f["Max Offer"] > 0 && f["Max Offer"] <= f["Best Buyer Price"]);
   assert.ok(f["Target Offer"] <= f["Max Offer"]);
-  assert.ok(r.found.length === 4, JSON.stringify(r));
+  assert.ok(r.found.length === 6, JSON.stringify(r));
   // you correct a fact: it's remembered and the next lookup leaves it alone
   await call(`parcels/${PID}`, { method: "PATCH", body: { Access: "Landlocked" } });
   assert.match(db.tbl95ljz29pzmCOYU[PID]["Facts Source"], /Set by you: Access/);

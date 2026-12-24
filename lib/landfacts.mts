@@ -15,7 +15,11 @@ export const SOURCES = {
   fema: "https://hazards.fema.gov/arcgis/rest/services/public/NFHL/MapServer/28/query",
   nlcd: "https://www.mrlc.gov/geoserver/mrlc_display/NLCD_2021_Land_Cover_L48/wms",
   nlcdBackup: "https://geo.fas.usda.gov/arcgis2/rest/services/G_Land_Cover/NLCD/MapServer/identify",
-  overpass: "https://overpass-api.de/api/interpreter",
+  roads: "https://tigerweb.geo.census.gov/arcgis/rest/services/TIGERweb/Transportation/MapServer",
+  water: "https://hydro.nationalmap.gov/arcgis/rest/services/nhd/MapServer",
+  // overpass-api.de blocks automated cloud traffic (since Nov 2026), so we don't use it.
+  // Private.coffee welcomes app use, including commercial, without sign-up. Only road surface and substations come from here.
+  overpass: "https://overpass.private.coffee/api/interpreter",
 };
 
 // Florida DOR county numbers (alphabetical order + 10).
@@ -192,29 +196,62 @@ export function coverFromClasses(cl: number[]) {
 }
 
 // ---------- 4. roads, water, power (OpenStreetMap)
-const NOT_ROADS = /^(footway|path|cycleway|bridleway|steps|proposed|construction|corridor|platform|raceway)$/;
-const PAVED_CLASSES = /^(motorway|trunk|primary|secondary|tertiary|unclassified|residential|motorway_link|trunk_link|primary_link|secondary_link|tertiary_link|living_street)$/;
-const BUSY = /^(motorway|trunk|primary|secondary|motorway_link|trunk_link|primary_link)$/;
-export async function osmFacts(rings: Ring[], c: Pt) {
-  const b = bbox(rings), pad = 0.0007; // ~70 m
-  const box = `${b.s - pad},${b.w - pad},${b.n + pad},${b.e + pad}`;
-  const q = `[out:json][timeout:15];(way["highway"](${box});way["waterway"~"river|stream|canal"](${box});way["natural"="water"](${box}););out geom;(node["power"="substation"](around:4828,${c[1]},${c[0]});way["power"="substation"](around:4828,${c[1]},${c[0]}););out center;`;
-  const j = await getJSON(SOURCES.overpass, { method: "POST", body: "data=" + encodeURIComponent(q), headers: { "Content-Type": "application/x-www-form-urlencoded" } }, 8000);
-  return osmSummarize(rings, c, j?.elements || []);
+// Roads come from the Census Bureau (TIGERweb). Road types (MTFCC):
+// S1100 primary, S1200 secondary, S1400 local, S1500 4WD trail, S1630 ramp, S1640 service drive, S1730 alley, S1740 private road.
+const ROAD_SKIP = new Set(["S1710", "S1720", "S1750", "S1780", "S1820", "S1830"]); // walkways, stairs, parking lots, bike and horse paths
+const ROAD_BUSY = new Set(["S1100", "S1200"]);
+const ROAD_LIKELY_PAVED = new Set(["S1100", "S1200", "S1400", "S1630"]);
+export type Road = { mtfcc: string; line: Pt[] };
+function envelope(rings: Ring[], pad: number) { const b = bbox(rings); return `${b.w - pad},${b.s - pad},${b.e + pad},${b.n + pad}`; }
+async function arcFeatures(base: string, layer: number, env: string, fields: string, ms = 7000): Promise<{ a: any; lines: Pt[][] }[]> {
+  const j = await getJSON(`${base}/${layer}/query?geometry=${env}&geometryType=esriGeometryEnvelope&inSR=4326&outSR=4326&spatialRel=esriSpatialRelIntersects&outFields=${fields}&returnGeometry=true&f=json`, {}, ms);
+  if (j?.error) throw new Error(`${new URL(base).host}: ${j.error.message || "error"}`);
+  return (j?.features || []).map((f: any) => ({ a: f.attributes || {}, lines: (f.geometry?.paths || f.geometry?.rings || []) as Pt[][] }));
 }
-export function osmSummarize(rings: Ring[], c: Pt, els: any[]) {
+export async function censusRoads(rings: Ring[]): Promise<Road[]> {
+  const env = envelope(rings, 0.0007); // ~70 m
+  const got = await Promise.allSettled([2, 6, 8].map((l) => arcFeatures(SOURCES.roads, l, env, "MTFCC")));
+  if (got.every((g) => g.status === "rejected")) throw (got[0] as PromiseRejectedResult).reason;
+  return got.flatMap((g) => (g.status === "fulfilled" ? g.value : [])).flatMap((f) => f.lines.map((line) => ({ mtfcc: String(f.a.MTFCC || ""), line })));
+}
+// surface: OpenStreetMap road lines tagged paved / unpaved, when that answered.
+export function roadSummarize(rings: Ring[], roads: Road[], surface?: { paved: Pt[][]; unpaved: Pt[][] } | null) {
+  const use = roads.filter((r) => !ROAD_SKIP.has(r.mtfcc));
+  const frontage = frontageFeet(rings, use.map((r) => r.line));
+  const busyRoad = frontageFeet(rings, use.filter((r) => ROAD_BUSY.has(r.mtfcc)).map((r) => r.line)) >= 100;
+  let access: Facts["access"], guessed = false;
+  if (frontage < 20) access = "Landlocked";
+  else if (surface && frontageFeet(rings, surface.paved) >= 20) access = "Paved road";
+  else if (surface && frontageFeet(rings, surface.unpaved) >= 20) access = "Dirt road";
+  else { guessed = true; access = frontageFeet(rings, use.filter((r) => ROAD_LIKELY_PAVED.has(r.mtfcc)).map((r) => r.line)) >= 20 ? "Paved road" : "Dirt road"; }
+  return { access, frontage, busyRoad, guessed };
+}
+// Creeks, rivers and ponds from the USGS National Hydrography Dataset.
+export async function usgsWater(rings: Ring[]): Promise<boolean> {
+  const env = envelope(rings, 0.0002);
+  const [lines, bodies] = await Promise.all([arcFeatures(SOURCES.water, 6, env, "ftype"), arcFeatures(SOURCES.water, 12, env, "ftype")]);
+  const all = [...lines, ...bodies].flatMap((f) => f.lines);
+  const c = centroid(rings);
+  return all.some((l) => l.some((p) => inAny(p, rings))) || frontageFeet(rings, all, 10) > 0 || bodies.some((b) => b.lines.some((r) => pointInRing(c, r)));
+}
+// Road surface tags and the nearest substation, from OpenStreetMap. Extra detail: the lookup works without it.
+const UNPAVED = /unpaved|gravel|dirt|ground|sand|compacted|grass|fine_gravel|earth|mud/;
+const PAVED = /^(paved|asphalt|concrete|chipseal|concrete:plates|paving_stones)$/;
+export async function osmExtras(rings: Ring[], c: Pt) {
+  const b = bbox(rings), pad = 0.0007;
+  const box = `${b.s - pad},${b.w - pad},${b.n + pad},${b.e + pad}`;
+  const q = `[out:json][timeout:6];way["highway"]["surface"](${box});out geom;(node["power"="substation"](around:4828,${c[1]},${c[0]});way["power"="substation"](around:4828,${c[1]},${c[0]}););out center;`;
+  const j = await getJSON(SOURCES.overpass, { method: "POST", body: "data=" + encodeURIComponent(q), headers: { "Content-Type": "application/x-www-form-urlencoded" } }, 6500);
+  return osmSummarize(c, j?.elements || []);
+}
+export function osmSummarize(c: Pt, els: any[]) {
   const line = (e: any): Pt[] => (e.geometry || []).map((g: any) => [g.lon, g.lat] as Pt);
-  const roads = els.filter((e) => e.type === "way" && e.tags?.highway && !NOT_ROADS.test(e.tags.highway));
-  const isPaved = (e: any) => (PAVED_CLASSES.test(e.tags.highway) || (e.tags.highway === "service" && /paved|asphalt|concrete/.test(e.tags.surface || ""))) && !/unpaved|gravel|dirt|ground|sand|compacted|grass|fine_gravel/.test(e.tags.surface || "");
-  const frontAll = frontageFeet(rings, roads.map(line));
-  const frontPaved = frontageFeet(rings, roads.filter(isPaved).map(line));
-  const frontBusy = frontageFeet(rings, roads.filter((e) => BUSY.test(e.tags.highway)).map(line));
-  const waters = els.filter((e) => e.type === "way" && (e.tags?.waterway || e.tags?.natural === "water"));
-  const water = waters.some((w) => line(w).some((p) => inAny(p, rings))) || frontageFeet(rings, waters.map(line), 10) > 0;
+  const ways = els.filter((e) => e.type === "way" && e.tags?.highway && e.tags?.surface);
   const subs = els.filter((e) => e.tags?.power === "substation").map((e) => (e.type === "node" ? [e.lon, e.lat] : [e.center?.lon, e.center?.lat]) as Pt).filter((p) => p[0] != null);
-  const subMi = subs.length ? Math.round((Math.min(...subs.map((p) => distM(c, p))) / 1609.34) * 10) / 10 : null;
-  const access: Facts["access"] = frontAll < 20 ? "Landlocked" : frontPaved >= 20 ? "Paved road" : "Dirt road";
-  return { access, frontage: frontAll, busyRoad: frontBusy >= 100, water, substationMi: subMi };
+  return {
+    surface: { paved: ways.filter((w) => PAVED.test(w.tags.surface)).map(line), unpaved: ways.filter((w) => UNPAVED.test(w.tags.surface)).map(line) },
+    substationMi: subs.length ? Math.round((Math.min(...subs.map((p) => distM(c, p))) / 1609.34) * 10) / 10 : null,
+  };
 }
 
 // ---------- put it together (two calls, so each fits inside the server's 10-second limit)
@@ -244,7 +281,7 @@ export async function landStep(shape: Shape): Promise<LookupResult> {
   const rings = shape.rings, c = centroid(rings);
   const fields: Record<string, any> = {};
   const pts = samplePoints(rings, 60), coverPts = samplePoints(rings, 9);
-  const [fl, lc, os] = await Promise.allSettled([floodShare(rings, pts), landCover(coverPts), osmFacts(rings, c)]);
+  const [fl, lc, rd, wt, os] = await Promise.allSettled([floodShare(rings, pts), landCover(coverPts), censusRoads(rings), usgsWater(rings), osmExtras(rings, c)]);
   let wet = 0;
   if (fl.status === "fulfilled") { found.push("FEMA flood map"); wet = fl.value.pct; fields["Flood Zone"] = fl.value.pct >= 25; } else notes.push(`Flood map: ${fl.reason?.message || "no answer"}`);
   if (lc.status === "fulfilled" && lc.value.classes.length) {
@@ -254,14 +291,18 @@ export async function landStep(shape: Shape): Promise<LookupResult> {
     if (cv.waterPct > 0) fields["Water Present"] = true;
   } else notes.push(`Land cover: ${lc.status === "rejected" ? lc.reason?.message || "no answer" : "no answer"}`);
   if (fl.status === "fulfilled" || (lc.status === "fulfilled" && lc.value.classes.length)) fields["Wet Ground %"] = wet;
-  if (os.status === "fulfilled") {
-    found.push("OpenStreetMap roads, water and power");
-    const o = os.value;
+  const extras = os.status === "fulfilled" ? os.value : null;
+  if (rd.status === "fulfilled") {
+    found.push("Census roads");
+    const o = roadSummarize(rings, rd.value, extras?.surface);
     fields.Access = o.access; fields["Road Frontage (ft)"] = o.frontage; fields["Legal Road Access"] = o.access !== "Landlocked";
-    fields["Busy Road"] = o.busyRoad; if (o.water) fields["Water Present"] = true;
-    if (o.substationMi != null) fields["Substation Miles"] = o.substationMi;
+    fields["Busy Road"] = o.busyRoad;
     if (o.access === "Landlocked") notes.push("No road found along the boundary. It may have a recorded easement: check the deed.");
-  } else notes.push(`Roads and power: ${os.reason?.message || "no answer"}`);
+    else if (o.guessed) notes.push(`Road surface (${o.access === "Paved road" ? "paved" : "dirt"}) is a guess from the road's type: check it.`);
+  } else notes.push(`Roads: ${rd.reason?.message || "no answer"}`);
+  if (wt.status === "fulfilled") { found.push("USGS streams"); if (wt.value) fields["Water Present"] = true; } else notes.push(`Creeks and ponds: ${wt.reason?.message || "no answer"}`);
+  if (extras) { found.push("OpenStreetMap power"); if (extras.substationMi != null) fields["Substation Miles"] = extras.substationMi; }
+  else notes.push(`Substation distance: ${os.status === "rejected" ? os.reason?.message || "no answer" : "no answer"}`);
   return { fields, found, notes };
 }
 // Both steps in one go (used by tests and anything that isn't time-limited).
