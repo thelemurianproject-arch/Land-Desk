@@ -231,16 +231,33 @@ function renderLead(i, step = "before") {
     h("p", { class: "mid" }, h("button", { class: "link quiet", type: "button", onclick: () => renderLead(i, "before") }, "‹ Back to the script"))));
 }
 
+// ---------- Script: one script at a time, rules on top, help folded
+let scriptPick = "A";
 function scriptsView() {
-  const ctx = { company: S.company, callback: S.callback };
-  mount(shell("Scripts & rules",
-    h("div", { class: "card" }, h("h2", {}, "Rules (every call)"), h("ol", {}, RULES.map((r) => h("li", {}, r)))),
-    Object.entries(TRACKS).map(([k, t]) => h("div", { class: "card" },
-      h("div", { class: "badge track-" + k }, `Script ${k}`), h("h2", {}, t.name),
-      h("p", { class: "opener" }, fill(t.opener, ctx)), h("ul", {}, t.notes.map((n) => h("li", {}, fill(n, ctx)))))),
-    h("div", { class: "card" }, h("h2", {}, "Voicemail"), h("p", {}, fill(VOICEMAIL, ctx))),
-    h("div", { class: "card" }, h("h2", {}, "Discovery questions"), h("ol", {}, DISCOVERY.map((d) => h("li", {}, d)))),
-    h("div", { class: "card" }, h("h2", {}, "Common questions"), h("dl", {}, OBJECTIONS.map(([qq, a]) => [h("dt", {}, qq), h("dd", {}, fill(a, ctx))])))));
+  const me = S.user?.name && !/^(managers|callers|manager \(setup code\))$/i.test(S.user.name) ? S.user.name.split(" ")[0] : "";
+  const ctx = { company: S.company, callback: S.callback, me };
+  const SHORT = { A: "Any owner", B: "Heirs", C: "Foreclosure", D: "Behind on taxes" };
+  const body = h("div");
+  const chips = h("div", { class: "chiprow" });
+  const draw = () => {
+    chips.replaceChildren(...Object.keys(TRACKS).map((k) => h("button", { type: "button", class: "chipbtn" + (scriptPick === k ? " on" : ""), onclick: () => { scriptPick = k; draw(); } }, SHORT[k] || TRACKS[k].name)));
+    const t = TRACKS[scriptPick];
+    body.replaceChildren(h("div", { class: "card say" },
+      h("div", { class: "saylabel" }, t.name),
+      h("p", { class: "opener" }, fill(t.opener, ctx)),
+      h("ul", {}, t.notes.map((n) => h("li", {}, fill(n, ctx))))));
+  };
+  draw();
+  mount(shell("",
+    h("div", { class: "pagehead" }, h("h1", {}, "Script")),
+    h("p", { class: "muted" }, "The Calls screen picks the right script for each owner. Practice them here."),
+    chips, body,
+    h("div", { class: "folds" },
+      h("details", { class: "fold" }, h("summary", {}, h("b", {}, "If you get voicemail"), h("span", {}, "")), h("div", { class: "foldbody" }, h("p", {}, fill(VOICEMAIL, ctx)))),
+      h("details", { class: "fold" }, h("summary", {}, h("b", {}, "Questions to ask"), h("span", {}, `${DISCOVERY.length}`)), h("div", { class: "foldbody" }, h("ol", {}, DISCOVERY.map((d) => h("li", {}, d))))),
+      h("details", { class: "fold" }, h("summary", {}, h("b", {}, "If they ask…"), h("span", {}, `${OBJECTIONS.length}`)), h("div", { class: "foldbody" }, h("dl", {}, OBJECTIONS.map(([qq, a]) => [h("dt", {}, qq), h("dd", {}, fill(a, ctx))]))))),
+    h("h2", { class: "section" }, "Rules you never break"),
+    h("div", { class: "card rules" }, h("ol", {}, RULES.map((r) => h("li", {}, r))))));
 }
 
 // ---------- MANAGER
@@ -1310,30 +1327,41 @@ function setCodeForm(u) {
     } }, "Save"), err);
 }
 
+// ---------- Team logins: one card per login, actions one tap away
 async function usersView(topNote) {
-  mount(shell("Users", loading()));
-  let data; try { data = await api("users"); } catch (e) { return mount(shell("Users", errorBox(e))); }
-  const twoTap = (label, confirm, run) => { let armed = false; const b = h("button", { class: "btn small", type: "button", onclick: async () => {
+  mount(shell("", loading()));
+  let data; try { data = await api("users"); } catch (e) { return mount(shell("Team logins", errorBox(e))); }
+  const twoTap = (label, confirm, run, cls = "btn") => { let armed = false; const b = h("button", { class: cls, type: "button", onclick: async () => {
     if (!armed) { armed = true; b.textContent = confirm; return; }
     b.disabled = true; try { await run(); } catch (x) { toast(x.message, "bad"); b.disabled = false; }
   } }, label); return b; };
-  mount(shell("Users",
+  const addBox = h("div", { class: topNote || data.users.length ? "hidden" : "" }, addPersonCard());
+  const when = (u) => !u.active ? "Turned off" : u.lastLogin ? `Last in ${new Date(u.lastLogin).toLocaleDateString("en-US", { month: "short", day: "numeric" })}` : "Hasn't logged in yet";
+  const card = (u) => {
+    const roleSeg = h("div", { class: "seg small" }, ["caller", "manager"].map((r) => h("button", { type: "button", class: u.role === r ? "on" : "", onclick: async () => {
+      if (u.role === r) return;
+      try { await api(`users/${u.id}/role`, { method: "POST", body: { role: r } }); toast(`${u.name} is now a ${r}.`); usersView(); } catch (x) { toast(x.message, "bad"); }
+    } }, r === "caller" ? "Caller" : "Manager")));
+    return h("details", { class: "card login" + (u.active ? "" : " off") },
+      h("summary", {},
+        h("div", { class: "lc1" }, h("b", {}, u.name, u.id === data.me ? " (you)" : ""), h("span", { class: `badge ${u.role === "manager" ? "blue" : "plain"}` }, u.role === "manager" ? "Manager" : "Caller")),
+        h("div", { class: "lc3" }, [u.shared ? "Shared code" : "", when(u)].filter(Boolean).join(" · "))),
+      h("div", { class: "loginactions" },
+        h("label", {}, h("span", {}, "Role"), roleSeg),
+        h("div", { class: "row2" },
+          twoTap("New code", "Tap again", async () => { const r = await api(`users/${u.id}/code`, { method: "POST" }); await usersView(codeCard(r.name, r.code)); }),
+          u.active ? twoTap("Turn off", "Tap again", async () => { await api(`users/${u.id}/active`, { method: "POST", body: { active: false } }); toast(`${u.name} can't log in now.`); usersView(); })
+                   : h("button", { class: "btn", type: "button", onclick: async () => { try { await api(`users/${u.id}/active`, { method: "POST", body: { active: true } }); usersView(); } catch (x) { toast(x.message, "bad"); } } }, "Turn on")),
+        setCodeForm(u),
+        h("p", { class: "muted small" }, "A new code stops the old one right away and logs out anyone using it.")));
+  };
+  mount(shell("",
+    h("a", { class: "back", href: "#/more" }, "‹ More"),
+    h("div", { class: "pagehead" }, h("h1", {}, "Team logins"), h("button", { class: "btn primary round", type: "button", onclick: () => addBox.classList.toggle("hidden") }, "+ Add")),
     topNote || null,
-    addPersonCard(),
-    data.users.length ? null : h("p", { class: "note" }, "You're logged in with the setup code. Add a manager login first, log in with it, then delete SETUP_CODE in Netlify."),
-    h("div", { class: "tablewrap" }, h("table", {}, h("thead", {}, h("tr", {}, ["Name", "Role", "Last login", "Access", ""].map((c) => h("th", {}, c)))),
-      h("tbody", {}, data.users.map((u) => h("tr", { class: u.active ? "" : "muted" },
-        h("td", {}, u.name, u.id === data.me ? " (you)" : "", u.shared ? h("div", { class: "muted small" }, "shared code") : null),
-        h("td", {}, h("select", { onchange: async (e) => { try { const r = await api(`users/${u.id}/role`, { method: "POST", body: { role: e.target.value } }); toast(r.note || "Role updated."); } catch (x) { toast(x.message, "bad"); usersView(); } } },
-          ["caller", "manager"].map((r) => h("option", { value: r, selected: u.role === r ? true : null }, r)))),
-        h("td", {}, u.lastLogin ? new Date(u.lastLogin).toLocaleString() : "never"),
-        h("td", {}, u.active ? "On" : "Off"),
-        h("td", {},
-          twoTap("New code", "Tap again: old code stops", async () => { const r = await api(`users/${u.id}/code`, { method: "POST" }); await usersView(codeCard(r.name, r.code)); }), " ",
-          setCodeForm(u), " ",
-          u.active
-            ? twoTap("Turn off", "Tap again to turn off", async () => { await api(`users/${u.id}/active`, { method: "POST", body: { active: false } }); toast(`${u.name} can't log in now.`); usersView(); })
-            : h("button", { class: "btn small", type: "button", onclick: async () => { try { await api(`users/${u.id}/active`, { method: "POST", body: { active: true } }); usersView(); } catch (x) { toast(x.message, "bad"); } } }, "Turn on")))))))));
+    addBox,
+    data.users.length ? null : h("p", { class: "note" }, "You're in with the setup code. Add a manager login, log in with it, then delete SETUP_CODE in Netlify."),
+    h("div", { class: "leadlist" }, data.users.map(card))));
 }
 
 // ---------- router

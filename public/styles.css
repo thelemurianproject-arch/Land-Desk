@@ -358,3 +358,17 @@ select.small { width: auto; padding: 0.4rem; font-size: 0.85rem; }
 details.card > summary { font-weight: 700; color: var(--forest); cursor: pointer; }
 .textitem .bubble { margin: 0.5rem 0; }
 .textitem.sent { opacity: 0.6; }
+
+/* ---------- Team logins + Script ---------- */
+details.login > summary { list-style: none; cursor: pointer; display: grid; gap: 2px; }
+details.login > summary::-webkit-details-marker { display: none; }
+details.login.off { opacity: 0.65; }
+.loginactions { display: grid; gap: 0.6rem; margin-top: 0.8rem; padding-top: 0.8rem; border-top: 1px solid var(--sand-2); }
+.seg.small { margin: 0; }
+.setcode > summary { cursor: pointer; font-weight: 600; color: var(--forest); }
+.rules ol { margin: 0; padding-left: 1.2rem; display: grid; gap: 0.45rem; }
+.folds + h2.section { margin-top: 1.5rem; }
+.card.say ul { margin: 0; padding-left: 1.1rem; display: grid; gap: 0.35rem; color: var(--ink); }
+.folds { margin-top: 0.9rem; }
+details.login > summary { font-weight: 400; color: inherit; }
+details.login > summary .lc3 { font-weight: 400; }
