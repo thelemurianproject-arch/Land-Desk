@@ -1543,16 +1543,23 @@ async function pricingView(note) {
   const fee = h("input", { type: "number", min: 0, step: 500, value: settings.fee || "", placeholder: "15000", inputmode: "numeric" });
   const feeMin = h("input", { type: "number", min: 0, step: 500, value: settings.feeMin ?? 1000, placeholder: "1000", inputmode: "numeric" });
   const receipt = h("div", { class: "receipt" });
+  // A worked example that reads top to bottom: what the buyer pays, what you can count on, then your offers and what you'd make.
   const paint = () => {
-    const ac = 50, per = 9000, market = ac * per, open = Math.round((market * (Number(pct.value) || 0)) / 100 / 100) * 100;
-    const best = 520000, room = model?.roomForError ?? 10, walk = Math.round((best * (1 - room / 100) - (Number(feeMin.value) || 0)) / 100) * 100;
+    const r100 = (n) => Math.round(n / 100) * 100;
+    const market = 200000, buyer = 180000, room = model?.roomForError ?? 10;
+    const cushion = r100(buyer * room / 100), count = buyer - cushion;
+    const aim = Number(fee.value) || 0, floor = Number(feeMin.value) || 0;
+    const walk = r100(count - floor), open = Math.min(r100(market * (Number(pct.value) || 0) / 100), walk), aimAt = r100(count - aim);
+    const row = (label, value, sub, cls) => h("div", { class: "rline" + (cls ? " " + cls : "") }, h("span", {}, label, sub ? h("small", { class: "rsub" }, sub) : null), h("b", {}, value));
     receipt.replaceChildren(
-      h("p", { class: "muted small" }, "Example: 50 acres worth $9,000 an acre, where the best buyer would pay $520,000."),
-      h("div", { class: "rline" }, h("span", {}, "Market value"), h("b", {}, fmtMoney(market))),
-      h("div", { class: "rline" }, h("span", {}, `You open at (${Number(pct.value) || 0}%)`), h("b", {}, fmtMoney(open))),
-      h("div", { class: "rline strong" }, h("span", {}, `Walk away above (best buyer − ${room}% − smallest fee)`), h("b", {}, fmtMoney(walk))),
-      h("div", { class: "rline" }, h("span", {}, "Your fee if they take your opening offer"), h("b", {}, fmtMoney(Math.max(0, Math.round(best * (1 - room / 100) - open))))),
-      h("div", { class: "rline" }, h("span", {}, "Your fee at the walk-away price"), h("b", {}, fmtMoney(Number(feeMin.value) || 0))));
+      h("p", { class: "muted small" }, "Example: 40 acres worth $200,000, where the best buyer would pay $180,000."),
+      row("Best buyer pays", fmtMoney(buyer)),
+      row(`Cushion for surprises (${room}%)`, "−" + fmtMoney(cushion)),
+      row("What you can count on", fmtMoney(count), null, "strong"),
+      h("div", { class: "rgap" }),
+      row(`You open at (${Number(pct.value) || 0}% of market value)`, fmtMoney(open), `You'd make ${fmtMoney(count - open)}`),
+      aim > floor && aimAt > open ? row("Offer up to this and you keep your full fee", fmtMoney(aimAt), `You'd make ${fmtMoney(aim)}`) : null,
+      row("Walk away above", fmtMoney(walk), `You'd make ${fmtMoney(floor)}, your smallest fee`, "strong"));
   };
   [pct, fee, feeMin].forEach((i) => (i.oninput = paint)); paint();
   const saveErr = h("p", { class: "form-error" });
