@@ -359,7 +359,7 @@ function moreView() {
   const row = (href, icon, title, sub) => h("a", { class: "morerow", href }, h("span", { class: "mi", "aria-hidden": "true" }, icon), h("span", { class: "mt" }, h("b", {}, title), h("span", {}, sub)), h("span", { class: "tdgo", "aria-hidden": "true" }, "›"));
   mount(shell("More",
     h("div", { class: "morelist" },
-      row("#/findleads", "🔎", "Find leads", "County records, the weekly scan, hand pulls, uploads")),
+      row("#/findleads", "🔎", "Find leads", "County records, the notice scan, hand pulls, uploads")),
     h("div", { class: "morelist" },
       row("#/owners", "👤", "Owners and phone numbers", "Find numbers, Do Not Call, approvals"),
       row("#/buyers", "🤝", "Buyers", "Who buys what, and matches"),
@@ -1656,14 +1656,14 @@ async function sourcesView() {
   catch (e) { return mount(shell("Find leads", errorBox(e))); }
   const scan = log[0];
   const back = backLink() || h("a", { class: "back", href: "#/more" }, "‹ More");
-  // Everything about getting leads in one place: the county records scan, adding your own, then the weekly scan's results.
+  // Everything about getting leads in one place: the county records scan, adding your own, then the notice scan's results.
   const intro = [
     h("div", { class: "pagehead" }, h("h1", {}, "Find leads")),
     h("h2", { class: "section" }, "From county tax records"),
     stateScanCard(),
     h("div", { class: "row2" }, h("a", { class: "btn", href: "#/import" }, "⇪ Upload a list"), h("a", { class: "btn", href: "#/new" }, "+ Add one lead")),
-    h("h2", { class: "section" }, "Weekly scan of county notices")];
-  if (!scan) return mount(shell("", back, ...intro, h("div", { class: "card empty" }, "No scans yet. The weekly scan runs Monday mornings.")));
+    h("h2", { class: "section" }, "Notice scan (Mon & Thu)")];
+  if (!scan) return mount(shell("", back, ...intro, h("div", { class: "card empty" }, "No scans yet. The notice scan runs Monday and Thursday mornings.")));
   const F = scan.fields;
   const tasks = parsePulls(F["Manual Pulls To Do"]);
   let done = new Set(readDone(scan.id));
