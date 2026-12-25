@@ -420,6 +420,7 @@ function niceName(n) {
 }
 // Land-trust marker: emerald when you approved it, amber when the map check suggests it, nothing otherwise.
 function cltMarker(f) {
+  if (Number(f["Buildings on Map"]) > 0 && !cltApproved(f)) return h("span", { class: "badge red" }, "🏠 Building on map");
   if (cltApproved(f)) return h("span", { class: "badge clt" }, "🌲 CLT approved");
   return cltAssess(f)?.suggested ? h("span", { class: "badge cltsug" }, "🌲 CLT suggested") : null;
 }
@@ -669,6 +670,7 @@ function cltCard(id, f, setStatus) {
   return h("div", { class: "card cltcard" + (a.suggested ? " sug" : "") },
     h("div", { class: "cltrow" }, a.suggested ? h("span", { class: "badge cltsug" }, "🌲 CLT suggested") : h("b", {}, "Land trust fit")),
     h("p", { class: "small" }, line),
+    a.buildings ? h("p", { class: "small warn" }, `The building map shows ${a.buildings === 1 ? "a building" : `${a.buildings} buildings`} on this parcel, so it isn't suggested. Check the satellite view (See it on GIS map); if it's really empty land you can still approve it.`) : null,
     h("p", { class: "muted small" }, a.suggested ? "From public maps only. Visit the land before you approve: forest quality and gathering sites can't be seen from a map." : `Suggested at ${CLT_SUGGEST_AT}+. From public maps only.`),
     h("button", { class: a.suggested ? "btn primary" : "btn", type: "button", onclick: () => setExit("Keep for CLT", "Approved for the land trust.") }, "Approve for CLT"));
 }

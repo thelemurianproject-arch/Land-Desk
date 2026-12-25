@@ -18,5 +18,7 @@ export function cltAssess(f) {
   if (acres >= 100) { pts += 20; why.push(`${Math.round(acres)} acres`); } else if (acres >= 50) { pts += 12; why.push(`${Math.round(acres)} acres`); } else if (acres >= 20) pts += 6;
   if (f["Legal Road Access"]) pts += 5;
   const score = Math.min(100, pts);
-  return { score, why, suggested: score >= CLT_SUGGEST_AT && canopy >= 0.5 && !["Dead / pass", "Assigned to buyer"].includes(f.Status) };
+  // Raw land only: a building on the footprint map holds the tag back until you've looked.
+  const buildings = Number(f["Buildings on Map"]) || 0;
+  return { score, why, buildings, suggested: score >= CLT_SUGGEST_AT && canopy >= 0.5 && !buildings && !["Dead / pass", "Assigned to buyer"].includes(f.Status) };
 }

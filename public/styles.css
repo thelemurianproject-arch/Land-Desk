@@ -507,3 +507,4 @@ html.nf-badge .main { padding-bottom: 7rem; }
 
 .receipt .rsub { display: block; font-size: 0.8rem; color: var(--muted); font-weight: 400; margin-top: 0.1rem; }
 .receipt .rgap { height: 0.4rem; border-top: 1px solid var(--line); margin-top: 0.4rem; }
+.cltcard p.warn { color: var(--red); }

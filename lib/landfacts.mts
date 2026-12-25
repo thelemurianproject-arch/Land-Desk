@@ -23,6 +23,12 @@ export const SOURCES = {
   overpass: "https://overpass.private.coffee/api/interpreter",
   // USGS Protected Areas Database (PAD-US): parks, refuges, game lands and conservation easements.
   padus: "https://services.arcgis.com/v01gqwM5QqNysAAi/ArcGIS/rest/services/Protection_Mechanism_Category/FeatureServer/0/query",
+  // FEMA / Oak Ridge National Lab building footprints over 450 sq ft, mapped from imagery (catches what tax rolls miss).
+  structures: "https://services2.arcgis.com/FiaPA4ga0iQKduv3/ArcGIS/rest/services/USA_Structures_View/FeatureServer/0/query",
+  // Florida Department of Health: drinking water and wastewater for every parcel in the state.
+  flwmi: "https://maps.floridahealth.gov/server/rest/services/FLWMI/FLWMI_Wastewater/FeatureServer/0/query",
+  // NC OneMap public water (layer 4) and sewer (layer 2) service areas. The newest public statewide copy is from 2004.
+  ncWaterSewer: "https://services.nconemap.gov/secure/rest/services/NC1Map_Water_Sewer_2004/MapServer",
 };
 
 // Florida DOR county numbers (alphabetical order + 10).
@@ -248,6 +254,50 @@ export async function usgsWater(rings: Ring[]): Promise<boolean> {
   const c = centroid(rings);
   return all.some((l) => l.some((p) => inAny(p, rings))) || frontageFeet(rings, all, 10) > 0 || bodies.some((b) => b.lines.some((r) => pointInRing(c, r)));
 }
+// An ArcGIS query sent as a form, so a parcel outline of any size fits.
+async function arcPost(url: string, params: Record<string, string>, ms = 7000) {
+  const j = await getJSON(url, { method: "POST", body: new URLSearchParams({ f: "json", ...params }).toString(), headers: { "Content-Type": "application/x-www-form-urlencoded" } }, ms);
+  if (j?.error) throw new Error(j.error.message || `${new URL(url).host} error`);
+  return j;
+}
+const polyParams = (rings: Ring[]) => ({ geometry: JSON.stringify({ rings, spatialReference: { wkid: 4326 } }), geometryType: "esriGeometryPolygon", inSR: "4326", spatialRel: "esriSpatialRelIntersects" });
+// Building footprints whose middle sits inside the parcel (a neighbor's house that only touches the line doesn't count).
+export async function buildingsInside(rings: Ring[]): Promise<number> {
+  const j = await arcPost(SOURCES.structures, { ...polyParams(rings), outFields: "OBJECTID", returnGeometry: "true", outSR: "4326", maxAllowableOffset: "0.00002", resultRecordCount: "300" });
+  return (j?.features || []).filter((f: any) => {
+    const r: Pt[] = f.geometry?.rings?.[0] || [];
+    if (!r.length) return false;
+    const mid: Pt = [r.reduce((t, p) => t + p[0], 0) / r.length, r.reduce((t, p) => t + p[1], 0) / r.length];
+    return inAny(mid, rings);
+  }).length;
+}
+// Public water and sewer near the parcel. Florida: what neighboring parcels within 400 m use (the inventory records
+// developed parcels, so a vacant tract is judged by its neighbors). North Carolina: the state's 2004 service-area map.
+export type Utilities = { sewerWater: "Public sewer" | "Public water only" | "Well & septic" | null; publicNearby: boolean; source: string; note: string };
+export async function waterSewer(rings: Ring[], state: string): Promise<Utilities | null> {
+  const st = state.toUpperCase();
+  if (st === "FL") {
+    const j = await arcPost(SOURCES.flwmi, { ...polyParams(rings), distance: "400", units: "esriSRUnit_Meter", outFields: "WW,DW", returnGeometry: "false", resultRecordCount: "1000" });
+    const rows = (j?.features || []).map((f: any) => f.attributes || {});
+    const sewer = rows.filter((a: any) => /^(Known|Likely)Sewer$/.test(a.WW)).length;
+    const water = rows.filter((a: any) => /^(Known|Likely)Public$/.test(a.DW)).length;
+    const onsite = rows.filter((a: any) => /Septic$/.test(a.WW) || /Well$/.test(a.DW)).length;
+    const sewerWater = sewer ? "Public sewer" : water ? "Public water only" : onsite ? "Well & septic" : null;
+    const note = sewer ? `Public sewer reaches ${sewer} neighboring ${sewer === 1 ? "parcel" : "parcels"} within 400 m.`
+      : water ? `Public water (no sewer) reaches ${water} neighboring ${water === 1 ? "parcel" : "parcels"} within 400 m.`
+      : onsite ? "Neighbors within 400 m use wells and septic." : "No water or sewer records for neighbors within 400 m.";
+    return { sewerWater, publicNearby: !!(sewer || water), source: "Florida water and sewer inventory", note };
+  }
+  if (st === "NC") {
+    const q = (layer: number, field: string) => arcPost(`${SOURCES.ncWaterSewer}/${layer}/query`, { ...polyParams(rings), distance: "100", units: "esriSRUnit_Meter", outFields: field, returnGeometry: "false", resultRecordCount: "5" })
+      .then((j) => (j?.features || []).map((f: any) => String(f.attributes?.[field] || "").trim()).filter(Boolean));
+    const [sewer, water] = await Promise.all([q(2, "sssyname"), q(4, "wasyname")]);
+    const sewerWater = sewer.length ? "Public sewer" : water.length ? "Public water only" : "Well & septic";
+    const note = sewer.length ? `Inside the ${sewer[0]} sewer service area` : water.length ? `Inside the ${water[0]} water service area (no public sewer)` : "Outside public water and sewer areas";
+    return { sewerWater, publicNearby: !!(sewer.length || water.length), source: "NC water and sewer map (2004)", note: `${note} on the state's 2004 map: confirm with the county.` };
+  }
+  return null;
+}
 // Protected land touching or within about 150 m of the parcel (USGS PAD-US). Returns the nearest area's name, or null.
 export async function protectedNearby(rings: Ring[]): Promise<string | null> {
   const body = new URLSearchParams({ geometry: JSON.stringify({ rings, spatialReference: { wkid: 4326 } }), geometryType: "esriGeometryPolygon", inSR: "4326",
@@ -273,7 +323,9 @@ const PAVED = /^(paved|asphalt|concrete|chipseal|concrete:plates|paving_stones)$
 export async function osmExtras(rings: Ring[], c: Pt) {
   const b = bbox(rings), pad = 0.0007;
   const box = `${b.s - pad},${b.w - pad},${b.n + pad},${b.e + pad}`;
-  const q = `[out:json][timeout:6];way["highway"]["surface"](${box});out geom;(node["power"="substation"](around:4828,${c[1]},${c[0]});way["power"="substation"](around:4828,${c[1]},${c[0]}););out center;`;
+  const pb = 0.0014; // about 150 m around the parcel
+  const pbox = `${b.s - pb},${b.w - pb},${b.n + pb},${b.e + pb}`;
+  const q = `[out:json][timeout:6];way["highway"]["surface"](${box});out geom;way["power"~"^(line|minor_line)$"](${pbox});out ids tags;(node["power"="substation"](around:4828,${c[1]},${c[0]});way["power"="substation"](around:4828,${c[1]},${c[0]}););out center;`;
   const j = await getJSON(SOURCES.overpass, { method: "POST", body: "data=" + encodeURIComponent(q), headers: { "Content-Type": "application/x-www-form-urlencoded" } }, 6500);
   return osmSummarize(c, j?.elements || []);
 }
@@ -283,6 +335,7 @@ export function osmSummarize(c: Pt, els: any[]) {
   const subs = els.filter((e) => e.tags?.power === "substation").map((e) => (e.type === "node" ? [e.lon, e.lat] : [e.center?.lon, e.center?.lat]) as Pt).filter((p) => p[0] != null);
   return {
     surface: { paved: ways.filter((w) => PAVED.test(w.tags.surface)).map(line), unpaved: ways.filter((w) => UNPAVED.test(w.tags.surface)).map(line) },
+    powerLines: els.some((e) => e.type === "way" && /^(line|minor_line)$/.test(e.tags?.power || "")),
     substationMi: subs.length ? Math.round((Math.min(...subs.map((p) => distM(c, p))) / 1609.34) * 10) / 10 : null,
   };
 }
@@ -321,14 +374,14 @@ export async function parcelStep(p: Record<string, any>): Promise<ParcelResult> 
   return { fields, shape: { rings, source: parcel.source, notes }, notes };
 }
 export type LookupResult = { fields: Record<string, any>; found: string[]; notes: string[] };
-export async function landStep(shape: Shape): Promise<LookupResult> {
+export async function landStep(shape: Shape, state = ""): Promise<LookupResult> {
   const notes = [...(shape.notes || [])], found = [shape.source];
   const rings = shape.rings, c = centroid(rings);
   const fields: Record<string, any> = {};
   const pts = samplePoints(rings, 60), coverPts = samplePoints(rings, 6);
   // Hard budget: whatever hasn't answered in 9 seconds counts as "too slow" and is retried another day.
   const budget = <T,>(pr: Promise<T>) => { let t: any; return Promise.race([pr, new Promise<T>((_, no) => { t = setTimeout(() => no(new Error("too slow")), 9000); })]).finally(() => clearTimeout(t)); };
-  const [fl, lc, rd, wt, os, pa] = await Promise.allSettled([floodShare(rings, pts), landCover(coverPts), censusRoads(rings), usgsWater(rings), osmExtras(rings, c), protectedNearby(rings)].map(budget));
+  const [fl, lc, rd, wt, os, pa, bd, ws] = await Promise.allSettled([floodShare(rings, pts), landCover(coverPts), censusRoads(rings), usgsWater(rings), osmExtras(rings, c), protectedNearby(rings), buildingsInside(rings), waterSewer(rings, state)].map(budget));
   let wet = 0;
   if (fl.status === "fulfilled") { found.push("FEMA flood map"); wet = fl.value.pct; fields["Flood Zone"] = fl.value.pct >= 25; } else notes.push(`Flood map: ${fl.reason?.message || "no answer"}`);
   if (lc.status === "fulfilled" && lc.value.classes.length) {
@@ -350,6 +403,16 @@ export async function landStep(shape: Shape): Promise<LookupResult> {
     else if (o.guessed) notes.push(`Road surface (${o.access === "Paved road" ? "paved" : "dirt"}) is a guess from the road's type: check it.`);
   } else notes.push(`Roads: ${rd.reason?.message || "no answer"}`);
   if (wt.status === "fulfilled") { found.push("USGS streams"); if (wt.value) fields["Water Present"] = true; } else notes.push(`Creeks and ponds: ${wt.reason?.message || "no answer"}`);
+  if (bd.status === "fulfilled") {
+    found.push("USA Structures"); fields["Buildings on Map"] = bd.value;
+    if (bd.value) notes.push(`The building map shows ${bd.value === 1 ? "a building" : `${bd.value} buildings`} on this parcel: check the satellite view before you approve it.`);
+  } else notes.push(`Buildings: ${bd.reason?.message || "no answer"}`);
+  const util = ws.status === "fulfilled" ? ws.value : null;
+  if (util) { found.push(util.source); if (util.sewerWater) fields["Sewer & Water"] = util.sewerWater; notes.push(util.note); }
+  else if (ws.status === "rejected") notes.push(`Water and sewer: ${ws.reason?.message || "no answer"}`);
+  if (extras?.powerLines) notes.push("Power lines run within about 150 m.");
+  if (util?.publicNearby || extras?.powerLines) fields["Utilities Nearby"] = true;
+  else if (util && extras) fields["Utilities Nearby"] = false;
   if (pa.status === "fulfilled") { found.push("USGS protected areas"); fields["Adjacent to Protected Land"] = !!pa.value; if (pa.value) notes.push(`Next to protected land: ${pa.value}.`); }
   else notes.push(`Protected areas: ${pa.reason?.message || "no answer"}`);
   if (extras) { found.push("OpenStreetMap power"); if (extras.substationMi != null) fields["Substation Miles"] = extras.substationMi; }
@@ -360,12 +423,12 @@ export async function landStep(shape: Shape): Promise<LookupResult> {
 export async function lookupFacts(p: Record<string, any>): Promise<LookupResult> {
   const a = await parcelStep(p);
   if (!a.shape) return { fields: a.fields, found: [], notes: a.notes };
-  const b = await landStep(a.shape);
+  const b = await landStep(a.shape, String(p.State || ""));
   return { fields: { ...a.fields, ...b.fields }, found: b.found, notes: b.notes };
 }
 
 // Which facts the manager set by hand (auto lookups never overwrite them).
-export const FACT_FIELDS = ["Access", "Road Frontage (ft)", "Sewer & Water", "Wet Ground %", "Cover", "Busy Road", "Water Present", "Substation Miles", "Flood Zone", "Canopy Cover %", "Legal Road Access", "Latitude", "Longitude", "Forest Type", "Adjacent to Protected Land"];
+export const FACT_FIELDS = ["Access", "Road Frontage (ft)", "Sewer & Water", "Wet Ground %", "Cover", "Busy Road", "Water Present", "Substation Miles", "Flood Zone", "Canopy Cover %", "Legal Road Access", "Latitude", "Longitude", "Forest Type", "Adjacent to Protected Land", "Utilities Nearby", "Buildings on Map"];
 export function setByYou(src: unknown): string[] {
   const m = String(src || "").match(/^Set by you: (.*)$/m);
   return m ? m[1].split(",").map((s) => s.trim()).filter(Boolean) : [];

@@ -51,6 +51,8 @@ const SQ_RING = [[SQ.w, SQ.s], [SQ.e, SQ.s], [SQ.e, SQ.n], [SQ.w, SQ.n], [SQ.w, 
 let mapCalls = [];
 const mapReply = (u, init) => {
   const h = u.hostname; mapCalls.push(h);
+  if (h === "services.nconemap.gov" && u.pathname.includes("NC1Map_Water_Sewer_2004")) // inside a water area, no sewer
+    return u.pathname.includes("/MapServer/4/") ? { features: [{ attributes: { wasyname: "Harnett County Public Utilities" } }] } : { features: [] };
   if (h === "services.nconemap.gov") {
     const where = u.searchParams.get("where");
     if (where.includes("parno IN ('272000-19-1441'")) return { type: "FeatureCollection", features: [{ type: "Feature", properties: { parno: "272000-19-1441", gisacres: 31, improvval: 0 }, geometry: { type: "Polygon", coordinates: [[[SQ.w, SQ.s], [SQ.e, SQ.s], [SQ.e, SQ.n], [SQ.w, SQ.n], [SQ.w, SQ.s]]] } }] };
@@ -89,7 +91,14 @@ const mapReply = (u, init) => {
     assert.equal(g.get("distance"), "150"); assert.ok(JSON.parse(g.get("geometry")).rings.length);
     return { features: [{ attributes: { Unit_Nm: "Raven Rock State Park", Loc_Ds: "State Park" } }] };
   }
+  if (h === "services2.arcgis.com" && u.pathname.includes("USA_Structures")) { // one shed inside the parcel, one neighbor's house outside
+    const inside = [[SQ.w + 0.001, SQ.s + 0.001], [SQ.w + 0.0012, SQ.s + 0.001], [SQ.w + 0.0012, SQ.s + 0.0012], [SQ.w + 0.001, SQ.s + 0.0012], [SQ.w + 0.001, SQ.s + 0.001]];
+    const outside = inside.map(([x, y]) => [x - 0.01, y]);
+    return { features: [{ attributes: { OBJECTID: 1 }, geometry: { rings: [inside] } }, { attributes: { OBJECTID: 2 }, geometry: { rings: [outside] } }] };
+  }
+  if (h === "maps.floridahealth.gov") return { features: [{ attributes: { WW: "KnownSeptic", DW: "KnownWell" } }, { attributes: { WW: "LikelySewer", DW: "KnownPublic" } }] };
   if (h === "overpass.private.coffee") return { elements: [
+    { type: "way", tags: { power: "minor_line" } },
     { type: "way", tags: { highway: "tertiary", surface: "asphalt" }, geometry: [{ lat: SQ.s - 0.00008, lon: SQ.w - 0.001 }, { lat: SQ.s - 0.00008, lon: SQ.e + 0.001 }] },
     { type: "node", tags: { power: "substation" }, lat: 35.4 + 0.0145, lon: -78.8 } ] };
   return null;
@@ -917,7 +926,11 @@ test("land facts API: looks up a parcel, keeps your edits, and reprices from the
   assert.equal(f.Cover, "Mature timber"); assert.ok(f["Wet Ground %"] >= 25 && f["Wet Ground %"] <= 42, String(f["Wet Ground %"]));
   assert.equal(f["Flood Zone"], true); assert.ok(f["Substation Miles"] > 0.8 && f["Substation Miles"] < 1.0, String(f["Substation Miles"]));
   assert.ok(Math.abs(f.Latitude - 35.4018) < 0.001);
-  assert.match(f["Facts Source"], /^Auto \d{4}-\d\d-\d\d: NC OneMap parcels, FEMA flood map, USGS land cover, Census roads, USGS streams, USGS protected areas, OpenStreetMap power/);
+  assert.match(f["Facts Source"], /^Auto \d{4}-\d\d-\d\d: NC OneMap parcels, FEMA flood map, USGS land cover, Census roads, USGS streams, USA Structures, NC water and sewer map \(2004\), USGS protected areas, OpenStreetMap power/);
+  assert.equal(f["Buildings on Map"], 1); assert.match(f["Facts Source"], /building map shows a building on this parcel/);
+  assert.equal(f["Sewer & Water"], "Public water only"); assert.equal(f["Utilities Nearby"], true);
+  assert.match(f["Facts Source"], /Inside the Harnett County Public Utilities water service area \(no public sewer\) on the state's 2004 map/);
+  assert.match(f["Facts Source"], /Power lines run within about 150 m\./);
   assert.equal(f["Forest Type"], "Native conifer"); assert.equal(f["Adjacent to Protected Land"], true);
   assert.match(f["Facts Source"], /Next to protected land: Raven Rock State Park\./);
   assert.equal(f["Water Present"], true); assert.equal(f["Busy Road"], false);
@@ -925,7 +938,7 @@ test("land facts API: looks up a parcel, keeps your edits, and reprices from the
   assert.ok(!mapCalls.includes("overpass-api.de"));
   assert.ok(f["Best Buyer"]); assert.ok(f["Max Offer"] > 0 && f["Max Offer"] <= f["Best Buyer Price"]);
   assert.ok(f["Target Offer"] <= f["Max Offer"]);
-  assert.ok(r.found.length === 7, JSON.stringify(r));
+  assert.ok(r.found.length === 9, JSON.stringify(r));
   // you correct a fact: it's remembered and the next lookup leaves it alone
   await call(`parcels/${PID}`, { method: "PATCH", body: { Access: "Landlocked" } });
   assert.match(db.tbl95ljz29pzmCOYU[PID]["Facts Source"], /Set by you: Access/);
@@ -1043,7 +1056,7 @@ test("land facts: Johnston PINs, wrong-parcel guard, and which leads get looked 
   assert.equal(w.shape, null); assert.match(w.notes.join(" "), /0.62 acres .*may be a different parcel/);
   const base = { State: "NC", "APN / Parcel ID": "1 2", Status: "New lead" };
   assert.equal(needsFacts({ ...base }), true);
-  assert.equal(needsFacts({ ...base, "Facts Source": "Auto 2026-12-25: NC OneMap parcels, Census roads, USGS protected areas." }, "2026-12-26"), false);
+  assert.equal(needsFacts({ ...base, "Facts Source": "Auto 2026-12-25: NC OneMap parcels, Census roads, USA Structures, USGS protected areas." }, "2026-12-26"), false);
   assert.equal(needsFacts({ ...base, "Facts Source": "Auto 2026-12-25: NC OneMap parcels. Roads: fetch failed." }, "2026-12-25"), false); // once a day
   assert.equal(needsFacts({ ...base, "Facts Source": "Auto 2026-12-25: NC OneMap parcels. Roads: fetch failed." }, "2026-12-26"), true);
   assert.equal(needsFacts({ ...base, "Facts Source": "Auto 2026-12-24: NC OneMap parcels. No road found along the boundary." }, "2026-12-25"), true);
@@ -1139,7 +1152,7 @@ test("leads looked up before Dec 26 get one more lookup for forest type and prot
   const { needsFacts } = await import("../lib/factsrun.mts");
   const base = { "APN / Parcel ID": "0599-27-1234", State: "NC", Status: "New lead" };
   assert.equal(needsFacts({ ...base, "Facts Source": "Auto 2026-12-24: NC OneMap parcels, FEMA flood map, USGS land cover, Census roads, USGS streams" }, "2026-12-26"), true);
-  assert.equal(needsFacts({ ...base, "Facts Source": "Auto 2026-12-26: NC OneMap parcels, USGS land cover, Census roads, USGS streams, USGS protected areas" }, "2026-12-26"), false);
+  assert.equal(needsFacts({ ...base, "Facts Source": "Auto 2026-12-26: NC OneMap parcels, USGS land cover, Census roads, USGS streams, USA Structures, USGS protected areas" }, "2026-12-26"), false);
   assert.equal(needsFacts({ ...base, "Facts Source": "Auto 2026-12-26: NC OneMap parcels, USGS land cover, Census roads. Protected areas: too slow." }, "2026-12-27"), true);
 });
 
@@ -1155,4 +1168,17 @@ test("callers' queue closes at 8pm Eastern on the server's clock, even if Airtab
     process.env.TEST_NOW = "2026-12-14T13:05:00Z"; // 8:05am Eastern: Airtable may still say "Wait"
     assert.equal((await (await call("queue")).json()).records.length, 2);
   } finally { process.env.TEST_NOW = NOON_ET; }
+});
+
+test("Florida water and sewer: judged by neighbors within 400 m; buildings hold back the amber tag", async () => {
+  const { waterSewer } = await import("../lib/landfacts.mts");
+  const u = await waterSewer([SQ_RING], "FL");
+  assert.equal(u.sewerWater, "Public sewer"); assert.equal(u.publicNearby, true);
+  assert.match(u.note, /Public sewer reaches 1 neighboring parcel within 400 m/);
+  assert.equal(await waterSewer([SQ_RING], "GA"), null);
+  const { cltAssess } = await import("../src/clt.js");
+  const good = { "Canopy Cover %": 0.9, "Forest Type": "Mixed native hardwood", "Water Present": true, "Adjacent to Protected Land": true, Acres: 140, Status: "New lead" };
+  assert.equal(cltAssess(good).suggested, true);
+  assert.equal(cltAssess({ ...good, "Buildings on Map": 2 }).suggested, false);
+  assert.equal(cltAssess({ ...good, "Buildings on Map": 2 }).buildings, 2);
 });

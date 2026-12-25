@@ -36,7 +36,7 @@ export async function factsLand(id: string) {
   const mine = setByYou(rec.fields["Facts Source"]);
   let shape: any = null; try { shape = JSON.parse(rec.fields["Parcel Shape"] || "null"); } catch { shape = null; }
   if (!shape?.rings?.length) { const e: any = new Error("Find the parcel first"); e.status = 400; throw e; }
-  const r = await landStep(shape);
+  const r = await landStep(shape, String(rec.fields.State || ""));
   const auto = `Auto ${today()}: ${r.found.join(", ")}${r.notes.length ? ". " + sentences(r.notes) : ""}`;
   rec = await update(T.parcels, id, { ...keepMine(r.fields, mine), "Facts Source": sourceText(auto, mine) });
   if (!CLOSED_STAGES.includes(rec.fields.Status)) {
@@ -54,7 +54,7 @@ export async function factsLand(id: string) {
 // - looked up on or before Dec 24, 2026 with "No road found" (an older version could read a slow road
 //   server as "landlocked"), "Couldn't find" on a Johnston-style parcel number, or an acreage so different
 //   it may have matched the wrong parcel (all fixed since);
-// - looked up before forest type and protected land were added.
+// - looked up before the building map and water/sewer checks were added.
 export const needsFacts = (f: Record<string, any>, now = today()) => {
   const src = String(f["Facts Source"] || "");
   if (CLOSED_STAGES.includes(f.Status) || !f["APN / Parcel ID"] || !["NC", "FL"].includes(String(f.State || "").toUpperCase())) return false;
@@ -62,12 +62,12 @@ export const needsFacts = (f: Record<string, any>, now = today()) => {
   if (!line) return true;
   const when = (line.match(/^Auto (\d{4}-\d{2}-\d{2})/) || [])[1] || "";
   if (/nothing found[^\n]*(too slow|didn't answer|aborted)|didn't answer/.test(line)) return true;
-  if (when < now && /(Roads|Flood map|Land cover|Creeks and ponds|Protected areas): /.test(line)) return true;
+  if (when < now && /(Roads|Flood map|Land cover|Creeks and ponds|Protected areas|Buildings|Water and sewer): /.test(line)) return true;
   if (when <= "2026-12-24" && /No road found/.test(line)) return true;
   const gap = line.match(/State map shows ([\d.]+) acres \(your list says ([\d.]+)\)/);
   if (when <= "2026-12-24" && gap && (Number(gap[1]) / Number(gap[2]) < 0.5 || Number(gap[1]) / Number(gap[2]) > 2)) return true; // possibly the wrong parcel
-  // Looked up before forest type and protected land were added (Dec 25, 2026): once more, to fill them in.
-  if (when <= "2026-12-25" && !/USGS protected areas|Protected areas: /.test(line) && /USGS land cover|Census roads/.test(line)) return true;
+  // Looked up before the building map and water/sewer checks were added (Dec 25, 2026): once more, to fill them in.
+  if (when <= "2026-12-26" && !/USA Structures|Buildings: /.test(line) && /USGS land cover|Census roads/.test(line)) return true;
   if (when <= "2026-12-24" && /Couldn't find/.test(line) && /^\d{6}-\d{2}-\d{4}/.test(String(f["APN / Parcel ID"]).trim())) return true;
   return false;
 };
