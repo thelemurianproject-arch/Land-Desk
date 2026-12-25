@@ -414,6 +414,8 @@ function niceName(n) {
   return n.toLowerCase().replace(/\b([a-z])([a-z']*)/g, (m, a, b) => a.toUpperCase() + b)
     .replace(/\b(Llc|Inc|Lp|Llp|Ii|Iii|Iv|Jr|Sr)\b/g, (m) => (["Jr", "Sr"].includes(m) ? m : m.toUpperCase()));
 }
+// Approved for the land trust = you set the exit path to Keep for CLT (or it's already acquired). No marker otherwise.
+const cltApproved = (f) => f["Exit Path"] === "Keep for CLT" || f.Status === "Acquired for CLT";
 function leadCard(r) {
   const f = r.fields;
   const [badge, tone] = leadBadge(f);
@@ -421,7 +423,7 @@ function leadCard(r) {
   const acres = f.Acres ? `${fmtNum(f.Acres, f.Acres < 10 ? 2 : 0)} acres` : "Acres unknown";
   const extra = [arr(f["Lead Signals"]).slice(0, 2).join(" · "), Number(f["CLT Score (0-100)"]) >= 70 ? "Good land-trust fit" : ""].filter(Boolean).join(" · ");
   return h("a", { class: "leadcard", href: `#/lead/${r.id}` },
-    h("div", { class: "lc1" }, h("b", {}, acres), h("span", { class: `badge ${tone}` }, badge)),
+    h("div", { class: "lc1" }, h("span", { class: "lcleft" }, h("b", {}, acres), cltApproved(f) ? h("span", { class: "badge clt" }, "🌲 CLT approved") : null), h("span", { class: `badge ${tone}` }, badge)),
     h("div", { class: "lc2" }, place || "Location unknown"),
     h("div", { class: "lc3" }, niceName(first(f["Owner Name (lookup)"])) || "Owner unknown", extra ? h("span", {}, " · ", extra) : null));
 }

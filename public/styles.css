@@ -241,6 +241,9 @@ h2.section { font-family: inherit; font-size: 0.8rem; text-transform: uppercase;
 .badge.red { background: #f6d9d2; color: var(--red); }
 .badge.blue { background: #dce8f3; color: #2d5b80; }
 .badge.grey { background: #eceae4; color: var(--muted); }
+.lcleft { display: flex; align-items: center; gap: 0.45rem; flex-wrap: wrap; min-width: 0; }
+.lcleft .badge { margin: 0; }
+.badge.clt { background: var(--forest); color: var(--sand-2); }
 .stats > a { background: #fff; border: 1px solid var(--line); border-radius: var(--radius); padding: 0.9rem 0.5rem; text-align: center; box-shadow: var(--shadow); text-decoration: none; color: inherit; }
 
 /* ---------- One lead ---------- */
