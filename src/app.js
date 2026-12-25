@@ -1658,9 +1658,10 @@ function scanByCounty(scan, parcels, src, tasks) {
     const pulls = tasks.filter((t) => countyOf(t.title + " " + t.steps.join(" ")).includes(c)).length;
     const badge = (r) => r === "Pulled automatically" ? ["green", "Done"] : r === "Handled by the app" ? ["green", "App"] : /manual/i.test(r || "") ? ["gold", "By hand"] : r === "Partial" ? ["gold", "Partly"] : ["grey", r === "Not due this week" ? "Not due" : (r || "—")];
     return h("details", { class: "card countycard", open: mine.length || notes.length ? true : null },
-      h("summary", {}, h("b", {}, `${c}, ${st}`),
-        h("span", { class: "cc-count" + (mine.length ? " has" : "") }, mine.length ? `${fmtNum(mine.length)} new` : "No new leads"),
-        pulls ? h("span", { class: "badge gold" }, `${pulls} by hand`) : null),
+      h("summary", {}, h("span", { class: "cc-title" }, h("b", {}, `${c}, ${st}`),
+          h("span", { class: "cc-count" + (mine.length ? " has" : "") }, mine.length ? `${fmtNum(mine.length)} new ${mine.length === 1 ? "lead" : "leads"}` : "No new leads")),
+        pulls ? h("span", { class: "badge gold", title: "Records to pull by hand for this county: see the checklist below" }, `${pulls} by hand`) : null,
+        h("span", { class: "tdgo", "aria-hidden": "true" }, "›")),
       mine.length ? h("p", { class: "small" }, [fromRecords && `${fmtNum(fromRecords)} from county tax records (out-of-state or heir owners)`, fromNotices && `${fmtNum(fromNotices)} from notices and lists`].filter(Boolean).join(" · ") + ".") : null,
       top.length ? h("div", { class: "cc-top" }, top.map((r) => h("a", { class: "cc-lead", href: `#/lead/${r.id}` },
         h("span", {}, r.fields["Parcel Label"] || r.fields["APN / Parcel ID"] || "Lead"), h("b", {}, r.fields.Acres ? `${fmtNum(r.fields.Acres, r.fields.Acres < 10 ? 1 : 0)} ac` : "")))) : null,
@@ -1809,6 +1810,8 @@ async function usersView(topNote) {
 }
 
 // ---------- router
+if (/\.netlify\.app$/.test(location.hostname)) document.documentElement.classList.add("nf-badge");
+
 // Remember where you came from, so pages reached from somewhere else can offer "‹ Back".
 const NAV = { prev: null, cur: location.hash };
 window.addEventListener("hashchange", () => { NAV.prev = NAV.cur; NAV.cur = location.hash; });
