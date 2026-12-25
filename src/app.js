@@ -327,8 +327,8 @@ async function todayView() {
   const items = [];
   if (hot) items.push(todo({ tone: "gold", count: hot, title: hot === 1 ? "Interested owner to call back" : "Interested owners to call back", sub: "Call within one business day", href: "#/leads?f=interested" }));
   // Approving happens in one place, Owners: this just points there.
-  if (st?.waiting) items.push(todo({ tone: "green", count: st.waiting, title: st.waiting === 1 ? "Clean number waiting for your OK" : "Clean numbers waiting for your OK", sub: "Passed every Do Not Call check. Review and approve in Owners.", href: "#/owners?f=waiting" }));
-  if (findPhones) items.push(todo({ count: findPhones, title: findPhones === 1 ? "Owner needs a phone number" : "Owners need a phone number", sub: st?.configured ? "Run the skip trace" : "Add your Tracerfy key first", href: "#/owners?f=check" }));
+  if (st?.waiting) items.push(todo({ tone: "green", count: st.waiting, title: st.waiting === 1 ? "Clean number waiting for your OK" : "Clean numbers waiting for your OK", sub: "Passed every Do Not Call check. Review and approve in Owners.", href: "#/leads?f=waiting" }));
+  if (findPhones) items.push(todo({ count: findPhones, title: findPhones === 1 ? "Owner needs a phone number" : "Owners need a phone number", sub: st?.configured ? "Run the skip trace" : "Add your Tracerfy key first", href: "#/leads?f=check" }));
   if (pullsLeft) items.push(todo({ count: pullsLeft, title: pullsLeft === 1 ? "County record to pull by hand" : "County records to pull by hand", sub: "This week's to-do from the county scan", href: "#/findleads" }));
   if (pricing?.rates && (!pricing.rates.length || !pricing.settings?.offerPct)) items.push(todo({ count: "$", title: "Set your prices", sub: "So every lead gets a market value and an offer", href: "#/pricing" }));
   const needFacts = facts?.parcelIds?.length || 0;
@@ -358,9 +358,6 @@ function moreView() {
   const row = (href, icon, title, sub) => h("a", { class: "morerow", href }, h("span", { class: "mi", "aria-hidden": "true" }, icon), h("span", { class: "mt" }, h("b", {}, title), h("span", {}, sub)), h("span", { class: "tdgo", "aria-hidden": "true" }, "›"));
   mount(shell("More",
     h("div", { class: "morelist" },
-      row("#/findleads", "🔎", "Find leads", "County records, the notice scan, hand pulls, uploads")),
-    h("div", { class: "morelist" },
-      row("#/owners", "👤", "Owners and phone numbers", "Find numbers, Do Not Call, approvals"),
       row("#/buyers", "🤝", "Buyers", "Who buys what, and matches"),
       row("#/pricing", "$", "Pricing", "Price per acre and your offer"),
       row("#/outreach", "✉", "Mail & texts", "Letters, postcards and texts"),
@@ -387,12 +384,13 @@ function pillClass(s) { s = String(s || ""); return s === "READY" ? "green" : s.
 const LEAD_FILTERS = [
   ["all", "All", () => true],
   ["ready", "Ready to call", (f) => f["Dial Status"] === "READY"],
-  ["phone", "Need a phone", (f) => !first(f["Owner Phone"]) && !CLOSED.includes(f.Status)],
   ["interested", "Interested", (f) => f["Last Call Outcome"] === "Interested - send to manager" || ["Negotiating", "Under contract"].includes(f.Status)],
   ["new", "New", (f) => ["New lead", "Researching"].includes(f.Status)],
   ["closed", "Closed", (f) => CLOSED.includes(f.Status)],
 ];
 const CLOSED = ["Assigned to buyer", "Acquired for CLT", "Dead / pass"];
+// Owner steps shown as filters on Leads: they list owners (a person can hold several tracts) with the one action for each step.
+const LEAD_OWNER_FILTERS = [["waiting", "Waiting for your OK"], ["check", "To check"]];
 let leadsState = { f: "all", q: "", sort: "best", shown: 40 };
 // One plain-words label per lead, with a colour.
 function leadBadge(f) {
@@ -428,43 +426,61 @@ function leadCard(r) {
     h("div", { class: "lc3" }, niceName(first(f["Owner Name (lookup)"])) || "Owner unknown", extra ? h("span", {}, " · ", extra) : null));
 }
 async function leadsView() {
-  const want = new URLSearchParams(location.hash.split("?")[1] || "").get("f");
-  if (want && LEAD_FILTERS.some(([k]) => k === want)) leadsState.f = want;
-  const wantQ = new URLSearchParams(location.hash.split("?")[1] || "").get("q");
+  const params = new URLSearchParams(location.hash.split("?")[1] || "");
+  const want = params.get("f") === "phone" ? "check" : params.get("f");
+  if (want && (LEAD_FILTERS.some(([k]) => k === want) || LEAD_OWNER_FILTERS.some(([k]) => k === want))) leadsState.f = want;
+  const wantQ = params.get("q");
   if (wantQ != null) { leadsState.q = wantQ; leadsState.f = "all"; }
   mount(shell("Leads", loading()));
-  let recs; try { recs = await loadParcels(true); } catch (e) { return mount(shell("Leads", errorBox(e))); }
+  const ownerStep = () => LEAD_OWNER_FILTERS.some(([k]) => k === leadsState.f);
+  // Owner data loads beside the leads; the owner filters fill in their counts when it arrives.
+  const work = loadOwnerWork(true).catch(() => null);
+  let recs, w = null, workFailed = false;
+  try { [recs, w] = await Promise.all([loadParcels(true), ownerStep() ? work : null]); } catch (e) { return mount(shell("Leads", errorBox(e))); }
   const search = h("input", { type: "search", placeholder: "Search owner, county or parcel ID", value: leadsState.q });
   const sort = h("select", { "aria-label": "Sort" },
     [["best", "Best first"], ["big", "Biggest first"], ["new", "Newest first"]].map(([v, l]) => h("option", { value: v, selected: leadsState.sort === v ? true : null }, l)));
   const chips = h("div", { class: "chiprow", role: "tablist" });
-  const list = h("div", { class: "leadlist" });
+  const list = h("div");
+  const dup = h("div");
+  const go = (k) => { leadsState.f = k; leadsState.shown = 40; leadsView(); };
   const draw = () => {
     const q = leadsState.q.toLowerCase();
     const match = (r) => !q || [r.fields["Parcel Label"], r.fields.County, r.fields.State, r.fields["APN / Parcel ID"], first(r.fields["Owner Name (lookup)"])].join(" ").toLowerCase().includes(q);
     const base = recs.filter(match);
-    chips.replaceChildren(...LEAD_FILTERS.map(([k, label, test]) => {
-      const n = base.filter((r) => test(r.fields)).length;
-      return h("button", { type: "button", class: "chipbtn" + (leadsState.f === k ? " on" : ""), role: "tab", onclick: () => { leadsState.f = k; leadsState.shown = 40; draw(); } }, label, h("span", {}, n));
-    }));
+    const pick = (k) => () => { leadsState.f = k; leadsState.shown = 40; draw(); };
+    const ownerQ = (r) => !q || [r.fields["Owner Name"], r.fields.Phone, r.fields["Mailing Address"]].join(" ").toLowerCase().includes(q);
+    chips.replaceChildren(
+      ...LEAD_FILTERS.slice(0, 2).map(([k, label, test]) => h("button", { type: "button", class: "chipbtn" + (leadsState.f === k ? " on" : ""), role: "tab", onclick: pick(k) }, label, h("span", {}, base.filter((r) => test(r.fields)).length))),
+      ...LEAD_OWNER_FILTERS.map(([k, label]) => h("button", { type: "button", class: "chipbtn owner" + (leadsState.f === k ? " on" : ""), role: "tab", onclick: pick(k) }, label, h("span", {}, w ? ownerCount({ recs: w.recs.filter(ownerQ) }, k) : "…"))),
+      ...LEAD_FILTERS.slice(2).map(([k, label, test]) => h("button", { type: "button", class: "chipbtn" + (leadsState.f === k ? " on" : ""), role: "tab", onclick: pick(k) }, label, h("span", {}, base.filter((r) => test(r.fields)).length))));
+    sort.hidden = ownerStep();
+    dup.hidden = !ownerStep();
+    if (ownerStep()) {
+      if (!w) { list.replaceChildren(workFailed ? h("div", { class: "card empty" }, "Couldn't load owners. Try again in a moment.") : loading()); return; }
+      list.replaceChildren(...ownerPane(w, leadsState.f, q, leadsState.shown, () => { leadsState.shown += 40; draw(); }, (k) => go(LEAD_OWNER_FILTERS.some(([x]) => x === k) ? k : "ready")),
+        h("p", { class: "center-link" }, h("a", { href: "#/owners?f=cleared" }, "All owners, including cleared and blocked")));
+      return;
+    }
     const test = LEAD_FILTERS.find(([k]) => k === leadsState.f)[2];
     let R = base.filter((r) => test(r.fields));
     if (leadsState.sort === "big") R = [...R].sort((a, b) => (Number(b.fields.Acres) || 0) - (Number(a.fields.Acres) || 0));
     if (leadsState.sort === "new") R = [...R].sort((a, b) => String(b.fields["Date Found"] || "").localeCompare(String(a.fields["Date Found"] || "")));
-    const empty = { ready: "Nobody is ready to call right now.", phone: "Every lead has a phone number.", interested: "No interested owners yet.", new: "No new leads.", closed: "Nothing closed yet." }[leadsState.f] || "No leads match.";
-    list.replaceChildren(
+    const empty = { ready: "Nobody is ready to call right now.", interested: "No interested owners yet.", new: "No new leads.", closed: "Nothing closed yet." }[leadsState.f] || "No leads yet. Tap Find leads to bring some in.";
+    list.replaceChildren(h("div", { class: "leadlist" },
       ...(R.length ? R.slice(0, leadsState.shown).map(leadCard) : [h("div", { class: "card empty" }, q ? "No leads match your search." : empty)]),
-      R.length > leadsState.shown ? h("button", { class: "btn wide", type: "button", onclick: () => { leadsState.shown += 40; draw(); } }, `Show more (${R.length - leadsState.shown} left)`) : null);
+      R.length > leadsState.shown ? h("button", { class: "btn wide", type: "button", onclick: () => { leadsState.shown += 40; draw(); } }, `Show more (${R.length - leadsState.shown} left)`) : null));
   };
   search.oninput = () => { leadsState.q = search.value; leadsState.shown = 40; draw(); };
   sort.onchange = () => { leadsState.sort = sort.value; draw(); };
+  if (!w) work.then((x) => { if (x) w = x; else workFailed = true; draw(); });
   draw();
+  dup.append(duplicatesCard(() => go(leadsState.f)));
   mount(shell("",
     backLink(),
-    h("div", { class: "pagehead" }, h("h1", {}, "Leads"), h("a", { class: "btn primary round", href: "#/new", "aria-label": "Add a lead" }, "+ Add")),
+    h("div", { class: "pagehead" }, h("h1", {}, "Leads"), h("a", { class: "btn primary round", href: "#/findleads" }, "+ Find leads")),
     h("div", { class: "searchrow" }, search, sort),
-    chips, list,
-    h("p", { class: "center-link" }, h("a", { href: "#/import" }, "Upload a list instead"))));
+    chips, dup, list));
 }
 
 // Field editor definitions for the lead detail page
@@ -672,7 +688,8 @@ async function leadView(id) {
       h("h1", {}, f.Acres ? `${fmtNum(f.Acres, f.Acres < 10 ? 2 : 0)} acres` : (f["Parcel Label"] || "Lead")),
       h("p", {}, place || "Location unknown", " ", h("span", { class: `badge ${tone}` }, badge))),
     h("div", { class: "card ownerbox" },
-      h("div", { class: "obname" }, niceName(o["Owner Name"]) || "Owner unknown"),
+      h("div", { class: "obname" }, owner ? h("a", { href: `#/owner/${owner.id}` }, niceName(o["Owner Name"]) || "Owner") : "Owner unknown",
+        owner && arr(o.Parcels).length > 1 ? h("span", { class: "muted small" }, ` · owns ${arr(o.Parcels).length} tracts`) : null),
       h("div", { class: "obline" }, phone, o.Phone ? h("span", { class: "muted small" }, " · ", dncWords) : null),
       o["Mailing Address"] ? h("div", { class: "muted small" }, o["Mailing Address"]) : null,
       lastCall ? h("div", { class: "small" }, h("b", {}, "Last call: "), lastCall) : null,
@@ -923,7 +940,7 @@ async function runSkipTrace(parcelIds, out) {
     all.some((r) => r.status === "Skipped") ? h("details", {}, h("summary", {}, "Why some were skipped"),
       h("ul", {}, all.filter((r) => r.status === "Skipped").map((r) => h("li", {}, `${r.label}: ${r.note}`)))) : null,
     err.textContent ? err : null,
-    count("Clean - needs approval") ? h("a", { class: "btn primary", href: "#/owners" }, "Review and approve on Owners") : null));
+    count("Clean - needs approval") ? h("a", { class: "btn primary", href: "#/leads?f=waiting" }, "Review and approve") : null));
   return all.length;
 }
 
@@ -999,7 +1016,7 @@ function importView() {
     stage.replaceChildren(checkStep(f.name, headers, rows));
   };
   mount(shell("",
-    h("a", { class: "back", href: "#/more" }, "‹ More"),
+    backLink() || h("a", { class: "back", href: "#/findleads" }, "‹ Find leads"),
     h("div", { class: "pagehead" }, h("h1", {}, "Upload a list")),
     h("ol", { class: "mailsteps" }, h("li", { class: "on" }, "Choose a file"), h("li", {}, "Check"), h("li", {}, "Add")),
     pick, err, stage,
@@ -1131,85 +1148,99 @@ function ownerBadge(f) {
   if (!f.Phone) return ["Needs a phone", "plain"];
   return ["Not checked yet", "plain"];
 }
-async function ownersView() {
-  const want = new URLSearchParams(location.hash.split("?")[1] || "").get("f");
-  if (want && OWNER_FILTERS.some(([k]) => k === want)) ownersState.f = want;
-  mount(shell("", loading()));
-  let recs, st, cand;
-  try { [recs, st, cand] = await Promise.all([api("owners").then((d) => d.records), api("skiptrace/status").catch(() => null), api("skiptrace/candidates").catch(() => null)]); }
-  catch (e) { return mount(shell("Owners", errorBox(e))); }
-  if (!ownersState.f) ownersState.f = recs.some((r) => OWNER_FILTERS[0][2](r.fields)) ? "waiting" : "check";
-  const search = h("input", { type: "search", placeholder: "Search owner name or phone", value: ownersState.q });
-  const chips = h("div", { class: "chiprow" });
+// Owner work (approving clean numbers, finding numbers) as one panel, used on Leads and on the full Owners list.
+let ownerWork = null; // { recs, st, cand }, loaded once per visit
+async function loadOwnerWork(fresh) {
+  if (!fresh && ownerWork) return ownerWork;
+  const [recs, st, cand] = await Promise.all([api("owners").then((d) => d.records), api("skiptrace/status").catch(() => null), api("skiptrace/candidates").catch(() => null)]);
+  return (ownerWork = { recs, st, cand });
+}
+const ownerCount = (w, key) => w.recs.filter((r) => OWNER_FILTERS.find(([k]) => k === key)[2](r.fields)).length;
+// go(key) switches the page to another filter after an action; reload() redraws with fresh data.
+function ownerPane(w, key, q, shown, more, go) {
+  const { recs, st, cand } = w;
+  const base = recs.filter((r) => !q || [r.fields["Owner Name"], r.fields.Phone, r.fields["Mailing Address"]].join(" ").toLowerCase().includes(q));
+  const R = base.filter((r) => OWNER_FILTERS.find(([k]) => k === key)[2](r.fields));
   const action = h("div");
-  const list = h("div", { class: "leadlist" });
-  const draw = () => {
-    const q = ownersState.q.toLowerCase();
-    const base = recs.filter((r) => !q || [r.fields["Owner Name"], r.fields.Phone, r.fields["Mailing Address"]].join(" ").toLowerCase().includes(q));
-    chips.replaceChildren(...OWNER_FILTERS.map(([k, label, test]) => h("button", { type: "button", class: "chipbtn" + (ownersState.f === k ? " on" : ""), onclick: () => { ownersState.f = k; ownersState.shown = 40; draw(); } },
-      label, h("span", {}, base.filter((r) => test(r.fields)).length))));
-    const test = OWNER_FILTERS.find(([k]) => k === ownersState.f)[2];
-    const R = base.filter((r) => test(r.fields));
-    // The one big action for this filter.
-    action.replaceChildren();
-    if (ownersState.f === "waiting" && R.length) {
-      let armed = false;
+  if (key === "waiting" && R.length) {
+    let armed = false;
+    const b = h("button", { class: "btn primary wide big", type: "button", onclick: async () => {
+      if (!armed) { armed = true; b.textContent = `Tap again to approve all ${R.length}`; return; }
+      b.disabled = true;
+      try { const r = await api("skiptrace/approve", { method: "POST" }); toast(`${r.approved} approved. ${r.moved} leads sent to callers.`); parcelsCache = null; ownerWork = null; go("cleared"); }
+      catch (x) { toast(x.message, "bad"); b.disabled = false; }
+    } }, `Approve all ${R.length}`);
+    action.append(h("div", { class: "card actioncard" }, h("p", {}, "These numbers passed the national and state Do Not Call lists and the litigator list. Approving sends their leads to your callers. Check the land is empty first."), b));
+  }
+  if (key === "check") {
+    const ids = cand?.parcelIds || [];
+    if (!st?.configured) action.append(h("div", { class: "card actioncard" }, h("p", {}, "To find phone numbers and check Do Not Call lists, add your Tracerfy key in Netlify (TRACERFY_API_KEY).")));
+    else if (ids.length) {
+      const out = h("div");
       const b = h("button", { class: "btn primary wide big", type: "button", onclick: async () => {
-        if (!armed) { armed = true; b.textContent = `Tap again to approve all ${R.length}`; return; }
-        b.disabled = true;
-        try { const r = await api("skiptrace/approve", { method: "POST" }); toast(`${r.approved} approved. ${r.moved} leads sent to callers.`); parcelsCache = null; ownersState.f = "cleared"; ownersView(); }
-        catch (x) { toast(x.message, "bad"); b.disabled = false; }
-      } }, `Approve all ${R.length}`);
-      action.append(h("div", { class: "card actioncard" }, h("p", {}, "These numbers passed the national and state Do Not Call lists and the litigator list. Approving sends their leads to your callers. Check the land is empty first."), b));
+        b.disabled = true; b.textContent = "Working…";
+        await runSkipTrace(ids, out); b.remove(); ownerWork = null; parcelsCache = null;
+        out.append(h("button", { class: "btn wide", type: "button", onclick: () => go("waiting") }, "See who's waiting for your OK"));
+      } }, `Find numbers and check ${ids.length} ${ids.length === 1 ? "owner" : "owners"}`);
+      action.append(h("div", { class: "card actioncard" },
+        h("p", {}, "Finds a phone number for owners who don't have one, and checks every number against the Do Not Call lists. Flagged numbers are blocked for you."),
+        h("p", { class: "muted small" }, `Up to ${st.perLead} credits per owner. This month: ${st.used} of ${st.limit} used.`), b, out));
     }
-    if (ownersState.f === "check") {
-      const ids = cand?.parcelIds || [];
-      if (!st?.configured) action.append(h("div", { class: "card actioncard" }, h("p", {}, "To find phone numbers and check Do Not Call lists, add your Tracerfy key in Netlify (TRACERFY_API_KEY).")));
-      else if (ids.length) {
-        const out = h("div");
-        const b = h("button", { class: "btn primary wide big", type: "button", onclick: async () => {
-          b.disabled = true; b.textContent = "Working…";
-          await runSkipTrace(ids, out); b.remove();
-          out.append(h("button", { class: "btn wide", type: "button", onclick: () => { ownersState.f = "waiting"; ownersView(); } }, "See who's waiting for your OK"));
-        } }, `Find numbers and check ${ids.length} ${ids.length === 1 ? "owner" : "owners"}`);
-        action.append(h("div", { class: "card actioncard" },
-          h("p", {}, "Finds a phone number for owners who don't have one, and checks every number against the Do Not Call lists. Flagged numbers are blocked for you."),
-          h("p", { class: "muted small" }, `Up to ${st.perLead} credits per owner. This month: ${st.used} of ${st.limit} used.`), b, out));
-      }
-    }
-    const empty = { waiting: "Nobody is waiting for your OK.", check: "Everyone has been checked.", cleared: "No cleared owners yet.", blocked: "Nobody is blocked." }[ownersState.f] || "No owners match.";
-    list.replaceChildren(...(R.length ? R.slice(0, ownersState.shown).map((r) => {
-      const f = r.fields; const [badge, tone] = ownerBadge(f); const n = arr(f.Parcels).length;
-      return h("a", { class: "leadcard", href: `#/owner/${r.id}` },
-        h("div", { class: "lc1" }, h("b", {}, niceName(f["Owner Name"]) || "No name"), h("span", { class: `badge ${tone}` }, badge)),
-        h("div", { class: "lc2" }, f.Phone || h("span", { class: "muted" }, "No phone")),
-        h("div", { class: "lc3" }, `${n} ${n === 1 ? "lead" : "leads"}`, f["No Mail"] ? " · No mail" : "", f["Mailing Address"] ? ` · ${f["Mailing Address"]}` : ""));
-    }) : [h("div", { class: "card empty" }, q ? "No owners match your search." : empty)]),
-    R.length > ownersState.shown ? h("button", { class: "btn wide", type: "button", onclick: () => { ownersState.shown += 40; draw(); } }, `Show more (${R.length - ownersState.shown} left)`) : null);
-  };
-  search.oninput = () => { ownersState.q = search.value; draw(); };
-  draw();
-  // Repeat owner records (same name and mailing address): merged every night on their own, or now with one tap.
-  const dupBox = h("div");
+  }
+  const empty = { waiting: "Nobody is waiting for your OK.", check: "Everyone has been checked.", cleared: "No cleared owners yet.", blocked: "Nobody is blocked." }[key] || "No owners match.";
+  const list = h("div", { class: "leadlist" }, ...(R.length ? R.slice(0, shown).map((r) => {
+    const f = r.fields; const [badge, tone] = ownerBadge(f); const n = arr(f.Parcels).length;
+    return h("a", { class: "leadcard", href: `#/owner/${r.id}` },
+      h("div", { class: "lc1" }, h("b", {}, niceName(f["Owner Name"]) || "No name"), h("span", { class: `badge ${tone}` }, badge)),
+      h("div", { class: "lc2" }, f.Phone || h("span", { class: "muted" }, "No phone")),
+      h("div", { class: "lc3" }, `${n} ${n === 1 ? "lead" : "leads"}`, f["No Mail"] ? " · No mail" : "", f["Mailing Address"] ? ` · ${f["Mailing Address"]}` : ""));
+  }) : [h("div", { class: "card empty" }, q ? "No owners match your search." : empty)]),
+  R.length > shown ? h("button", { class: "btn wide", type: "button", onclick: more }, `Show more (${R.length - shown} left)`) : null);
+  return [action, list];
+}
+// Repeat owner records (same name and mailing address): merged every night on their own, or now with one tap.
+function duplicatesCard(after) {
+  const box = h("div");
   api("owners/duplicates").then((d) => {
     if (!d.repeats && !d.skipped?.length) return;
     const out = h("div");
     const btn = d.repeats ? h("button", { class: "btn primary", type: "button", onclick: async () => {
       btn.disabled = true; btn.textContent = "Merging…";
-      try { const r = await api("owners/merge", { method: "POST" }); toast(`Merged ${r.merged} ${r.merged === 1 ? "owner" : "owners"}: ${r.removed} repeat ${r.removed === 1 ? "record" : "records"} removed.`); parcelsCache = null; ownersView(); }
+      try { const r = await api("owners/merge", { method: "POST" }); toast(`Merged ${r.merged} ${r.merged === 1 ? "owner" : "owners"}: ${r.removed} repeat ${r.removed === 1 ? "record" : "records"} removed.`); parcelsCache = null; ownerWork = null; after(); }
       catch (x) { out.replaceChildren(h("p", { class: "form-error" }, x.message)); btn.disabled = false; btn.textContent = "Merge them now"; }
     } }, "Merge them now") : null;
-    dupBox.replaceChildren(h("div", { class: "card actioncard" },
+    box.replaceChildren(h("div", { class: "card actioncard" },
       d.repeats ? h("p", {}, `${d.groups} ${d.groups === 1 ? "owner has" : "owners have"} repeat records (${d.repeats} extra). Merging puts all their tracts on one record, so they're skip-traced and called once. This also happens on its own every night.`) : null,
       d.skipped?.length ? h("details", { class: "notesfold" }, h("summary", {}, `${d.skipped.length} left for you to check`),
         h("ul", { class: "small" }, d.skipped.map((x) => h("li", {}, `${niceName(x.name) || x.name}: ${x.why}`)))) : null,
       btn, out));
   }).catch(() => {});
+  return box;
+}
+// Every owner record, for edits and the cleared and blocked lists. Day-to-day owner work happens on Leads.
+async function ownersView() {
+  const want = new URLSearchParams(location.hash.split("?")[1] || "").get("f");
+  if (want && OWNER_FILTERS.some(([k]) => k === want)) ownersState.f = want;
+  mount(shell("", loading()));
+  let w; try { w = await loadOwnerWork(true); } catch (e) { return mount(shell("Owners", errorBox(e))); }
+  if (!ownersState.f) ownersState.f = ownerCount(w, "waiting") ? "waiting" : "check";
+  const search = h("input", { type: "search", placeholder: "Search owner name or phone", value: ownersState.q });
+  const chips = h("div", { class: "chiprow" });
+  const pane = h("div");
+  const go = (k) => { ownersState.f = k; ownersView(); };
+  const draw = () => {
+    const q = ownersState.q.toLowerCase();
+    chips.replaceChildren(...OWNER_FILTERS.map(([k, label]) => h("button", { type: "button", class: "chipbtn" + (ownersState.f === k ? " on" : ""), onclick: () => { ownersState.f = k; ownersState.shown = 40; draw(); } },
+      label, h("span", {}, ownerCount({ recs: w.recs.filter((r) => !q || [r.fields["Owner Name"], r.fields.Phone, r.fields["Mailing Address"]].join(" ").toLowerCase().includes(q)) }, k)))));
+    pane.replaceChildren(...ownerPane(w, ownersState.f, q, ownersState.shown, () => { ownersState.shown += 40; draw(); }, go));
+  };
+  search.oninput = () => { ownersState.q = search.value; draw(); };
+  draw();
   mount(shell("",
-    h("a", { class: "back", href: "#/more" }, "‹ More"),
-    h("div", { class: "pagehead" }, h("h1", {}, "Owners")),
-    dupBox,
-    h("div", { class: "searchrow one" }, search), chips, action, list));
+    backLink() || h("a", { class: "back", href: "#/leads" }, "‹ Leads"),
+    h("div", { class: "pagehead" }, h("h1", {}, "All owners")),
+    duplicatesCard(ownersView),
+    h("div", { class: "searchrow one" }, search), chips, pane));
 }
 // One owner: who they are, one next step, details folded.
 async function ownerView(id) {
@@ -1234,7 +1265,7 @@ async function ownerView(id) {
     } }, f.Phone ? "Check Do Not Call" : "Find their phone number");
   }
   mount(shell("",
-    h("a", { class: "back", href: "#/owners" }, "‹ Owners"),
+    backLink() || h("a", { class: "back", href: "#/leads?f=waiting" }, "‹ Leads"),
     h("div", { class: "leadhead" }, h("h1", {}, niceName(f["Owner Name"]) || "Owner"), h("p", {}, h("span", { class: `badge ${tone}` }, badge))),
     h("div", { class: "card ownerbox" },
       f.Phone ? h("a", { class: "phone", href: `tel:${String(f.Phone).replace(/[^\d+]/g, "")}` }, f.Phone) : h("span", { class: "muted" }, "No phone yet"),
@@ -1641,7 +1672,7 @@ async function sourcesView() {
   let src, log, parcels; try { [src, log, parcels] = await Promise.all([api("sources").then((d) => d.records), api("scanlog").then((d) => d.records), loadParcels().catch(() => [])]); }
   catch (e) { return mount(shell("Find leads", errorBox(e))); }
   const scan = log[0];
-  const back = backLink() || h("a", { class: "back", href: "#/more" }, "‹ More");
+  const back = backLink() || h("a", { class: "back", href: "#/leads" }, "‹ Leads");
   // Everything about getting leads in one place: the county records scan, adding your own, then the notice scan's results.
   const intro = [
     h("div", { class: "pagehead" }, h("h1", {}, "Find leads")),
@@ -1786,7 +1817,7 @@ if (/\.netlify\.app$/.test(location.hostname)) document.documentElement.classLis
 // Remember where you came from, so pages reached from somewhere else can offer "‹ Back".
 const NAV = { prev: null, cur: location.hash };
 window.addEventListener("hashchange", () => { NAV.prev = NAV.cur; NAV.cur = location.hash; });
-const ROUTE_NAMES = { today: "Today", more: "More", findleads: "Find leads", sources: "Find leads", owners: "Owners", buyers: "Buyers", pricing: "Pricing", numbers: "Numbers", lead: "Lead", map: "Map", outreach: "Mail & texts", queue: "Calls", import: "Upload" };
+const ROUTE_NAMES = { today: "Today", more: "More", findleads: "Find leads", sources: "Find leads", owners: "All owners", buyers: "Buyers", pricing: "Pricing", numbers: "Numbers", lead: "Lead", map: "Map", outreach: "Mail & texts", queue: "Calls", import: "Upload" };
 function backLink() {
   const prev = NAV.prev || "";
   const name = ROUTE_NAMES[prev.replace(/^#\//, "").split(/[/?]/)[0]];
@@ -1812,7 +1843,7 @@ async function route() {
     case "lead": return manager && id ? leadView(id) : queueView();
     case "new": return manager ? newLeadView() : queueView();
     case "import": return manager ? importView() : queueView();
-    case "skiptrace": location.hash = "#/owners?f=check"; return;
+    case "skiptrace": location.hash = "#/leads?f=check"; return;
     case "owner": return manager && id ? ownerView(id) : queueView();
     case "outreach": return manager ? outreachView() : queueView();
     case "hot": location.hash = "#/leads?f=interested"; return;
