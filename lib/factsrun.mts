@@ -16,8 +16,11 @@ function changed(cur: Record<string, any>, next: Record<string, any>) {
 const sentences = (notes: string[]) => notes.map((n) => (/[.!?)]$/.test(n.trim()) ? n.trim() : `${n.trim()}.`)).join(" ");
 const keepMine = (o: Record<string, any>, mine: string[]) => Object.fromEntries(Object.entries(o).filter(([k]) => !mine.includes(k)));
 
-export async function factsParcel(id: string) {
+// force: "Look up again" on a lead. Otherwise a lead that's already done (by the 10-minute job or another
+// device) is skipped, so the same lead is never looked up twice.
+export async function factsParcel(id: string, force = false) {
   let rec = await get(T.parcels, id);
+  if (!force && !needsFacts(rec.fields)) return { record: rec, found: [] as string[], notes: [] as string[], next: null as null | "land", skipped: true };
   const mine = setByYou(rec.fields["Facts Source"]);
   const r = await parcelStep(rec.fields);
   if (!r.shape) {

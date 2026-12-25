@@ -916,6 +916,9 @@ test("land facts API: looks up a parcel, keeps your edits, and reprices from the
   assert.equal(db.tbl95ljz29pzmCOYU[PID].Access, "Landlocked");
   assert.match(db.tbl95ljz29pzmCOYU[PID]["Facts Source"], /Set by you: Access/);
   assert.ok(!(await (await call("facts/candidates")).json()).parcelIds.includes(PID));
+  // Already looked up: a second automatic lookup is skipped; "Look up again" (force) still runs.
+  assert.equal((await (await call(`facts/${PID}`, { method: "POST" })).json()).skipped, true);
+  assert.equal((await (await call(`facts/${PID}?force=1`, { method: "POST" })).json()).skipped, undefined);
   // Harnett-style number: matched loosely, closest acreage wins, buildings and acreage gaps flagged
   const P3 = "recFACTS000000003";
   db.tbl95ljz29pzmCOYU[P3] = { "APN / Parcel ID": "080654 0142", County: "Harnett", State: "NC", Acres: 60, Status: "New lead" };

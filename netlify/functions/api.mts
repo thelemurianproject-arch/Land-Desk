@@ -570,7 +570,8 @@ export default async (req: Request, context: Context) => {
     // Two steps, each its own call to stay inside the 10-second limit: ?step=parcel (default), then ?step=land.
     if (resource === "facts" && id && id !== "candidates" && method === "POST") {
       const step = new URL(req.url).searchParams.get("step") || "parcel";
-      const r = step === "parcel" ? await factsParcel(id) : await factsLand(id);
+      const force = new URL(req.url).searchParams.get("force") === "1";
+      const r = step === "parcel" ? await factsParcel(id, force) : await factsLand(id);
       return json(r);
     }
 

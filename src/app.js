@@ -327,19 +327,10 @@ async function todayView() {
   const findPhones = cand?.parcelIds?.length || 0;
   const items = [];
   if (hot) items.push(todo({ tone: "gold", count: hot, title: hot === 1 ? "Interested owner to call back" : "Interested owners to call back", sub: "Call within one business day", href: "#/leads?f=interested" }));
-  if (st?.waiting) {
-    let armed = false;
-    const card = todo({ tone: "green", count: st.waiting, title: st.waiting === 1 ? "Clean number waiting for your OK" : "Clean numbers waiting for your OK", sub: "Passed every Do Not Call check. Tap to approve.", action: async () => {
-      const head = card.querySelector(".tds");
-      if (!armed) { armed = true; head.textContent = "Tap again to approve. Their leads go to callers right away."; return; }
-      card.disabled = true;
-      try { const r = await api("skiptrace/approve", { method: "POST" }); toast(`${r.approved} approved. ${r.moved} leads sent to callers.`); todayView(); }
-      catch (x) { toast(x.message, "bad"); card.disabled = false; }
-    } });
-    items.push(card);
-  }
+  // Approving happens in one place, Owners: this just points there.
+  if (st?.waiting) items.push(todo({ tone: "green", count: st.waiting, title: st.waiting === 1 ? "Clean number waiting for your OK" : "Clean numbers waiting for your OK", sub: "Passed every Do Not Call check. Review and approve in Owners.", href: "#/owners?f=waiting" }));
   if (findPhones) items.push(todo({ count: findPhones, title: findPhones === 1 ? "Owner needs a phone number" : "Owners need a phone number", sub: st?.configured ? "Run the skip trace" : "Add your Tracerfy key first", href: "#/owners?f=check" }));
-  if (pullsLeft) items.push(todo({ count: pullsLeft, title: pullsLeft === 1 ? "County record to pull by hand" : "County records to pull by hand", sub: "This week's to-do from the county scan", href: "#/sources" }));
+  if (pullsLeft) items.push(todo({ count: pullsLeft, title: pullsLeft === 1 ? "County record to pull by hand" : "County records to pull by hand", sub: "This week's to-do from the county scan", href: "#/findleads" }));
   if (pricing?.rates && (!pricing.rates.length || !pricing.settings?.offerPct)) items.push(todo({ count: "$", title: "Set your prices", sub: "So every lead gets a market value and an offer", href: "#/pricing" }));
   const needFacts = facts?.parcelIds?.length || 0;
   if (needFacts) {
@@ -368,15 +359,12 @@ function moreView() {
   const row = (href, icon, title, sub) => h("a", { class: "morerow", href }, h("span", { class: "mi", "aria-hidden": "true" }, icon), h("span", { class: "mt" }, h("b", {}, title), h("span", {}, sub)), h("span", { class: "tdgo", "aria-hidden": "true" }, "›"));
   mount(shell("More",
     h("div", { class: "morelist" },
-      row("#/findleads", "🔎", "Find new leads", "Search county records for vacant land"),
-      row("#/import", "⇪", "Upload a list", "Add leads from a spreadsheet"),
-      row("#/leads?f=interested", "★", "Interested owners", "Leads your callers sent you")),
+      row("#/findleads", "🔎", "Find leads", "County records, the weekly scan, hand pulls, uploads")),
     h("div", { class: "morelist" },
       row("#/owners", "👤", "Owners and phone numbers", "Find numbers, Do Not Call, approvals"),
       row("#/buyers", "🤝", "Buyers", "Who buys what, and matches"),
       row("#/pricing", "$", "Pricing", "Price per acre and your offer"),
       row("#/outreach", "✉", "Mail & texts", "Letters, postcards and texts"),
-      row("#/sources", "🗺", "County scans", "Weekly search and hand pulls"),
       row("#/numbers", "📊", "Numbers", "Charts and the full lead table")),
     h("div", { class: "morelist" },
       row("#/users", "🔑", "Team logins", "Codes for you and your callers"),
@@ -622,7 +610,7 @@ function landCard(id, f) {
   const toggle = (field, label) => h("button", { class: `chip${f[field] ? " on" : ""}`, type: "button", onclick: () => save({ [field]: !f[field] }) }, (f[field] ? "✓ " : "") + label);
   const look = h("button", { class: "btn", type: "button", onclick: async (e) => {
     const b = e.currentTarget; b.disabled = true; b.textContent = "Looking up…";
-    try { const r = await lookupLand(id); parcelsCache = null; toast(r.found?.length ? "Land facts updated." : (r.notes?.[0] || "Not found on the state map.")); leadView(id); }
+    try { const r = await lookupLand(id, true); parcelsCache = null; toast(r.found?.length ? "Land facts updated." : (r.notes?.[0] || "Not found on the state map.")); leadView(id); }
     catch (x) { toast(x.message, "bad"); b.disabled = false; b.textContent = "Look up from maps"; }
   } }, auto ? "Look up again" : "Look up from maps");
   const mapLink = h("a", { class: "btn", href: `#/map/${id}` }, "See it on GIS map");
@@ -871,8 +859,9 @@ async function outreachView() {
 
 // ---------- Skip-trace agent (manager only)
 // Find the parcel, then check flood, cover, roads and power (two calls).
-async function lookupLand(id) {
-  const a = await api(`facts/${id}`, { method: "POST" });
+async function lookupLand(id, force = false) {
+  const a = await api(`facts/${id}${force ? "?force=1" : ""}`, { method: "POST" });
+  if (a.skipped) return a;
   return a.next === "land" ? api(`facts/${id}?step=land`, { method: "POST" }) : a;
 }
 // Land facts from public maps, three leads at a time (each takes a few seconds).
@@ -905,7 +894,7 @@ async function runFacts(parcelIds, out) {
     const worker = async () => {
       while (FJ.queue.length) {
         const id = FJ.queue.shift();
-        try { const r = await lookupLand(id); r.found?.length ? FJ.found++ : FJ.missed++; }
+        try { const r = await lookupLand(id); if (!r.skipped) r.found?.length ? FJ.found++ : FJ.missed++; }
         catch { FJ.failed++; }
         FJ.done++; fjPaint();
       }
@@ -1398,6 +1387,15 @@ async function buyerView(id) {
 // ---------- Pricing: three questions, one card each.
 // 1. What do you offer?  2. What is land worth per acre, by county and size?  3. What can each kind of buyer pay?
 let pricingCounty = null;
+// Every pricing change reprices your open leads right away (leads you priced yourself are never changed).
+async function repriceAfter(msg) {
+  toast(`${msg} Repricing your leads…`);
+  try {
+    const r = await api("pricing/recalc", { method: "POST" }); parcelsCache = null;
+    toast(`${msg} ${fmtNum(r.updated)} ${r.updated === 1 ? "lead" : "leads"} repriced.`);
+  } catch (x) { toast(`${msg} Repricing didn't finish (${x.message}). Save again to retry.`, "bad"); }
+  pricingView();
+}
 const BUYER_ROWS = [
   { key: "margins", icon: "%", name: "Investor margins", how: "Profit and resale costs that subdividers, builders and flippers build in.",
     fields: [["profitPct", "Investor profit", "%", 1], ["sellCostPct", "Resale costs (commissions, closing, holding)", "%", 1]] },
@@ -1448,7 +1446,7 @@ function buyerMathCard(m) {
     h("button", { class: "btn primary", type: "button", onclick: async () => {
       err.textContent = ""; const out = JSON.parse(JSON.stringify(m));
       for (const [path, inp] of inputs) { if (inp.value === "") continue; const ks = path.split("."); let o = out; ks.slice(0, -1).forEach((k) => { o[k] = o[k] || {}; o = o[k]; }); o[ks[ks.length - 1]] = Number(inp.value); }
-      try { await api("pricing/model", { method: "POST", body: out }); toast("Saved. Reprice your leads below to apply it."); pricingView(); } catch (x) { err.textContent = x.message; }
+      try { await api("pricing/model", { method: "POST", body: out }); repriceAfter("Buyer settings saved."); } catch (x) { err.textContent = x.message; }
     } }, "Save buyer settings"), err);
 }
 
@@ -1460,8 +1458,8 @@ function rateLadder(list, county, state) {
     price.onclick = () => {
       const inp = h("input", { type: "number", min: 1, step: 100, value: r["Price per Acre"], inputmode: "numeric" });
       let armed = false;
-      const save = h("button", { class: "btn primary", type: "button", onclick: async () => { try { await api(`pricing/rates/${r.id}`, { method: "PATCH", body: { "Price per Acre": Number(inp.value) } }); toast("Saved."); pricingView(); } catch (x) { toast(x.message); } } }, "Save");
-      const del = h("button", { class: "link quiet", type: "button", onclick: async (e) => { if (!armed) { armed = true; e.currentTarget.textContent = "Tap again to delete"; return; } await api(`pricing/rates/${r.id}`, { method: "DELETE" }); toast("Size range deleted."); pricingView(); } }, "Delete");
+      const save = h("button", { class: "btn primary", type: "button", onclick: async () => { try { await api(`pricing/rates/${r.id}`, { method: "PATCH", body: { "Price per Acre": Number(inp.value) } }); repriceAfter("Price saved."); } catch (x) { toast(x.message); } } }, "Save");
+      const del = h("button", { class: "link quiet", type: "button", onclick: async (e) => { if (!armed) { armed = true; e.currentTarget.textContent = "Tap again to delete"; return; } await api(`pricing/rates/${r.id}`, { method: "DELETE" }); repriceAfter("Size range deleted."); } }, "Delete");
       row.replaceChildren(h("span", { class: "band" }, bandName(r["Min Acres"], r["Max Acres"])), h("span", { class: "editprice" }, h("span", { class: "unitbox" }, h("i", {}, "$"), inp), save, del));
       inp.focus(); inp.select();
     };
@@ -1473,7 +1471,7 @@ function rateLadder(list, county, state) {
     h("div", { class: "formgrid three" }, h("label", {}, h("span", {}, "From (acres)"), f.min), h("label", {}, h("span", {}, "To (acres)"), f.max), h("label", {}, h("span", {}, "$ per acre"), f.price)),
     h("button", { class: "btn primary", type: "button", onclick: async () => {
       err.textContent = "";
-      try { await api("pricing/rates", { method: "POST", body: { County: county || "", State: state, "Min Acres": f.min.value, "Max Acres": f.max.value, "Price per Acre": f.price.value } }); toast("Added."); pricingView(); }
+      try { await api("pricing/rates", { method: "POST", body: { County: county || "", State: state, "Min Acres": f.min.value, "Max Acres": f.max.value, "Price per Acre": f.price.value } }); repriceAfter("Size range added."); }
       catch (x) { err.textContent = x.message; }
     } }, "Add"), err);
   return [h("div", { class: "ladder" }, rows.length ? rows : h("p", { class: "muted" }, "No prices yet for this area.")), add];
@@ -1510,7 +1508,7 @@ async function pricingView(note) {
     receipt,
     h("button", { class: "btn primary", type: "button", onclick: async () => {
       saveErr.textContent = "";
-      try { await api("pricing/settings", { method: "POST", body: { offerPct: Number(pct.value) || 0, fee: Number(fee.value) || 0, feeMin: feeMin.value === "" ? null : Number(feeMin.value) } }); toast("Saved. Reprice your leads below to apply it."); pricingView(); }
+      try { await api("pricing/settings", { method: "POST", body: { offerPct: Number(pct.value) || 0, fee: Number(fee.value) || 0, feeMin: feeMin.value === "" ? null : Number(feeMin.value) } }); repriceAfter("Offer saved."); }
       catch (x) { saveErr.textContent = x.message; }
     } }, "Save"), saveErr);
 
@@ -1539,18 +1537,6 @@ async function pricingView(note) {
     h("p", { class: "muted small" }, "What land actually sells for, by county and size. Bigger tracts sell for less per acre. Tap a price to change it."),
     chips, ladderBox);
 
-  // 4. Apply
-  const recalcOut = h("div");
-  const recalc = h("button", { class: "btn wide", type: "button", onclick: async (e) => {
-    const b = e.currentTarget; b.disabled = true; b.textContent = "Working…";
-    try {
-      const r = await api("pricing/recalc", { method: "POST" }); parcelsCache = null;
-      recalcOut.replaceChildren(h("p", { class: "small" }, `Updated ${r.updated} ${r.updated === 1 ? "lead" : "leads"}.`,
-        r.noRate ? ` ${r.noRate} have no matching rate or no acres.` : "", r.setByYou ? ` ${r.setByYou} you priced yourself were left alone.` : ""));
-    } catch (x) { recalcOut.replaceChildren(h("p", { class: "form-error" }, x.message)); }
-    b.disabled = false; b.textContent = "Reprice all leads";
-  } }, "Reprice all leads");
-
   mount(shell("",
     backLink() || h("a", { class: "back", href: "#/more" }, "‹ More"),
     h("div", { class: "pagehead" }, h("h1", {}, "Pricing")),
@@ -1558,7 +1544,7 @@ async function pricingView(note) {
     note || null,
     offerCard, rateCard,
     model ? buyerMathCard(model) : null,
-    h("div", { class: "card" }, h("h3", {}, "Apply your changes"), h("p", { class: "muted small" }, "New leads use these settings automatically. Reprice to update the leads you already have; leads you priced yourself are never changed."), recalc, recalcOut)));
+    h("p", { class: "muted small mid" }, "Every change here reprices your open leads right away. New leads use these settings automatically. Leads you priced yourself are never changed.")));
 }
 
 // ---------- County scans: this week's hand pulls as a to-do list
@@ -1634,13 +1620,6 @@ function stateScanCard() {
   return box;
 }
 
-function findLeadsView() {
-  mount(shell("",
-    h("a", { class: "back", href: "#/more" }, "‹ More"),
-    h("div", { class: "pagehead" }, h("h1", {}, "Find new leads")),
-    stateScanCard(),
-    h("p", { class: "muted small mid" }, h("a", { href: "#/sources" }, "County scans: this week's notices and hand pulls ›"))));
-}
 
 // "What the scan found", one card per county: new leads, where they came from, what each source did, and the scan's notes.
 const SCAN_AREAS = [["Harnett", "NC"], ["Johnston", "NC"], ["Franklin", "NC"], ["Pasco", "FL"], ["Polk", "FL"]];
@@ -1674,10 +1653,17 @@ function scanByCounty(scan, parcels, src, tasks) {
 async function sourcesView() {
   mount(shell("", loading()));
   let src, log, parcels; try { [src, log, parcels] = await Promise.all([api("sources").then((d) => d.records), api("scanlog").then((d) => d.records), loadParcels().catch(() => [])]); }
-  catch (e) { return mount(shell("County scans", errorBox(e))); }
+  catch (e) { return mount(shell("Find leads", errorBox(e))); }
   const scan = log[0];
-  const back = h("a", { class: "back", href: "#/more" }, "‹ More");
-  if (!scan) return mount(shell("", back, h("div", { class: "pagehead" }, h("h1", {}, "County scans")), h("div", { class: "card empty" }, "No scans yet. The weekly scan runs Monday mornings.")));
+  const back = backLink() || h("a", { class: "back", href: "#/more" }, "‹ More");
+  // Everything about getting leads in one place: the county records scan, adding your own, then the weekly scan's results.
+  const intro = [
+    h("div", { class: "pagehead" }, h("h1", {}, "Find leads")),
+    h("h2", { class: "section" }, "From county tax records"),
+    stateScanCard(),
+    h("div", { class: "row2" }, h("a", { class: "btn", href: "#/import" }, "⇪ Upload a list"), h("a", { class: "btn", href: "#/new" }, "+ Add one lead")),
+    h("h2", { class: "section" }, "Weekly scan of county notices")];
+  if (!scan) return mount(shell("", back, ...intro, h("div", { class: "card empty" }, "No scans yet. The weekly scan runs Monday mornings.")));
   const F = scan.fields;
   const tasks = parsePulls(F["Manual Pulls To Do"]);
   let done = new Set(readDone(scan.id));
@@ -1709,10 +1695,9 @@ async function sourcesView() {
   src.sort((a, b) => (order[a.fields["Last Scan Result"]] ?? 5) - (order[b.fields["Last Scan Result"]] ?? 5));
   mount(shell("",
     back,
-    h("div", { class: "pagehead" }, h("h1", {}, "County scans")),
-    h("a", { class: "btn primary wide", href: "#/findleads" }, "Find new leads from county records"),
+    ...intro,
     h("p", { class: "muted" }, `Scan from ${when}. ${F["New Leads Added"] ?? 0} new ${F["New Leads Added"] === 1 ? "lead" : "leads"} added for you.`),
-    h("h2", { class: "section" }, "What the scan found, by county"),
+    h("h3", { class: "subsection" }, "What it found, by county"),
     scanByCounty(scan, parcels, src, tasks),
     h("h2", { class: "section" }, tasks.length ? `To pull by hand (${tasks.length})` : "Nothing to pull by hand"),
     h("p", { class: "muted small" }, tasks.length ? "Some county sites block automatic searches. Follow the steps, then send the screenshots or files to Claude in your Community Land Trust project." : ""),
@@ -1815,7 +1800,7 @@ if (/\.netlify\.app$/.test(location.hostname)) document.documentElement.classLis
 // Remember where you came from, so pages reached from somewhere else can offer "‹ Back".
 const NAV = { prev: null, cur: location.hash };
 window.addEventListener("hashchange", () => { NAV.prev = NAV.cur; NAV.cur = location.hash; });
-const ROUTE_NAMES = { today: "Today", more: "More", findleads: "Find new leads", sources: "County scans", owners: "Owners", buyers: "Buyers", pricing: "Pricing", numbers: "Numbers", lead: "Lead", map: "Map", outreach: "Mail & texts", queue: "Calls", import: "Upload" };
+const ROUTE_NAMES = { today: "Today", more: "More", findleads: "Find leads", sources: "Find leads", owners: "Owners", buyers: "Buyers", pricing: "Pricing", numbers: "Numbers", lead: "Lead", map: "Map", outreach: "Mail & texts", queue: "Calls", import: "Upload" };
 function backLink() {
   const prev = NAV.prev || "";
   const name = ROUTE_NAMES[prev.replace(/^#\//, "").split(/[/?]/)[0]];
@@ -1834,7 +1819,7 @@ async function route() {
     case "today": case "dashboard": return manager ? todayView() : queueView();
     case "numbers": return manager ? dashboardView() : queueView();
     case "pricing": return manager ? pricingView() : queueView();
-    case "findleads": return manager ? findLeadsView() : queueView();
+    case "findleads": return manager ? sourcesView() : queueView();
     case "map": return manager && id ? mapView(id) : queueView();
     case "more": return manager ? moreView() : queueView();
     case "leads": return manager ? leadsView() : queueView();

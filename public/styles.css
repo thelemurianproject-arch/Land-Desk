@@ -495,3 +495,4 @@ html.nf-badge .main { padding-bottom: 7rem; }
 .cc-title b { font-size: 1.05rem; }
 .countycard[open] > summary .tdgo { transform: rotate(90deg); }
 .countycard > summary .tdgo { transition: transform .15s; color: var(--muted); }
+.subsection { font-size: 1rem; margin: 1rem 0 .5rem; color: var(--muted); font-family: inherit; font-weight: 700; }
