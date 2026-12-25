@@ -1608,12 +1608,12 @@ function stateScanCard() {
       delete b.dataset.busy; delete b.dataset.stop; b.textContent = label;
     };
     box.replaceChildren(
-      h("p", {}, "Every Monday the app searches official county tax records (North Carolina's statewide parcel map, and the Pasco and Polk property appraiser rolls) for vacant land whose owner mails from another state or is listed as heirs or an estate. New ones are added as leads, priced, and looked up on the maps automatically."),
+      h("p", {}, "Every morning the app searches official county tax records (North Carolina's statewide parcel map, and the Pasco and Polk property appraiser rolls) for vacant land whose owner mails from another state or is listed as heirs or an estate. New ones are added as leads, priced, and looked up on the maps automatically."),
       h("div", { class: "row2" },
         h("label", { class: "field" }, h("span", {}, "Smallest tract (ac)"), acres),
-        h("label", { class: "field" }, h("span", {}, "Leads per county a week"), per)),
+        h("label", { class: "field" }, h("span", {}, "New leads per county a day"), per)),
       h("button", { class: "btn", type: "button", onclick: save }, "Save"),
-      h("p", { class: "muted small" }, "Leads per county a week is how many the Monday run adds (0 pauses it). Tap a county to add all of its matches now, biggest first. It skips leads you already have."),
+      h("p", { class: "muted small" }, "That's how many the morning run adds for each county, biggest first (0 pauses it). Tap a county to add all of its matches now. It skips leads you already have."),
       h("div", { class: "row2" }, cfg.counties.map((c) => h("button", { class: "btn", type: "button", onclick: run(c) }, c))),
       out);
   }).catch((e) => box.replaceChildren(errorBox(e)));

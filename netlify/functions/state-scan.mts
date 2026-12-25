@@ -1,4 +1,4 @@
-// Mondays before the weekly county scan: adds vacant acreage with out-of-state or heir owners
+// Every morning (5:05–5:53 Eastern): adds vacant acreage with out-of-state or heir owners
 // from official parcel records (NC OneMap; Pasco and Polk property appraiser rolls). One county per run.
 import type { Config } from "@netlify/functions";
 import { runStateScan, scanSettings } from "../../lib/scanrun.mts";
@@ -14,7 +14,7 @@ export default async () => {
   const started = Date.now();
   try {
     let left = scanSettings((await loadPricing()).setRecs).perCounty, added = 0;
-    // Scheduled runs get 30 seconds: add the week's leads in batches of 20 while there's time.
+    // Scheduled runs get 30 seconds: add the day's leads in batches of 20 while there's time.
     while (left > 0 && Date.now() - started < 18000) {
       const r = await runStateScan(c.county, Math.min(20, left));
       const x = r.results[0];
@@ -30,4 +30,4 @@ export default async () => {
   return new Response("ok");
 };
 
-export const config: Config = { schedule: "5,17,29,41,53 10 * * 1" };
+export const config: Config = { schedule: "5,17,29,41,53 10 * * *" };
