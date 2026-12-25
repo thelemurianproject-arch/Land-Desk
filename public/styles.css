@@ -243,7 +243,12 @@ h2.section { font-family: inherit; font-size: 0.8rem; text-transform: uppercase;
 .badge.grey { background: #eceae4; color: var(--muted); }
 .lcleft { display: flex; align-items: center; gap: 0.45rem; flex-wrap: wrap; min-width: 0; }
 .lcleft .badge { margin: 0; }
-.badge.clt { background: var(--forest); color: var(--sand-2); }
+.badge.clt { background: #0fa968; color: #fff; }
+.badge.cltsug { background: #f4b400; color: #3d2a00; }
+.cltcard .cltrow { display: flex; justify-content: space-between; align-items: center; gap: 0.5rem; margin-bottom: 0.3rem; }
+.cltcard .badge { margin: 0; }
+.cltcard.sug { border-color: #f4b400; }
+.cltcard.ok { border-color: #0fa968; }
 .stats > a { background: #fff; border: 1px solid var(--line); border-radius: var(--radius); padding: 0.9rem 0.5rem; text-align: center; box-shadow: var(--shadow); text-decoration: none; color: inherit; }
 
 /* ---------- One lead ---------- */

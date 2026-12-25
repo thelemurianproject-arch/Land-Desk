@@ -1,3 +1,4 @@
+import { cltAssess, cltApproved, CLT_SUGGEST_AT } from "./clt.js";
 import { RULES, TRACKS, VOICEMAIL, DISCOVERY, OBJECTIONS, trackKey, fill } from "./scripts.js";
 import { parseCSV, TARGETS, autoMap, buildRows } from "./importer.js";
 
@@ -289,7 +290,8 @@ async function dashboardView() {
       ["Total leads", R.length],
       ["Ready to call now", R.filter((r) => F(r)["Dial Status"] === "READY").length],
       ["Hot leads", R.filter((r) => F(r)["Last Call Outcome"] === "Interested - send to manager").length],
-      ["CLT candidates (70+)", R.filter((r) => Number(F(r)["CLT Score (0-100)"]) >= 70).length],
+      ["CLT suggested", R.filter((r) => !cltApproved(F(r)) && cltAssess(F(r))?.suggested).length],
+      ["CLT approved", R.filter((r) => cltApproved(F(r))).length],
       ["Blocked by DNC", R.filter((r) => String(F(r)["Dial Status"] || "").includes("BLOCKED")).length],
       ["Total acres", fmtNum(R.reduce((s, r) => s + (Number(F(r).Acres) || 0), 0), 1)],
     ];
@@ -414,16 +416,19 @@ function niceName(n) {
   return n.toLowerCase().replace(/\b([a-z])([a-z']*)/g, (m, a, b) => a.toUpperCase() + b)
     .replace(/\b(Llc|Inc|Lp|Llp|Ii|Iii|Iv|Jr|Sr)\b/g, (m) => (["Jr", "Sr"].includes(m) ? m : m.toUpperCase()));
 }
-// Approved for the land trust = you set the exit path to Keep for CLT (or it's already acquired). No marker otherwise.
-const cltApproved = (f) => f["Exit Path"] === "Keep for CLT" || f.Status === "Acquired for CLT";
+// Land-trust marker: emerald when you approved it, amber when the map check suggests it, nothing otherwise.
+function cltMarker(f) {
+  if (cltApproved(f)) return h("span", { class: "badge clt" }, "🌲 CLT approved");
+  return cltAssess(f)?.suggested ? h("span", { class: "badge cltsug" }, "🌲 CLT suggested") : null;
+}
 function leadCard(r) {
   const f = r.fields;
   const [badge, tone] = leadBadge(f);
   const place = [f.County ? `${f.County} County` : "", f.State].filter(Boolean).join(", ");
   const acres = f.Acres ? `${fmtNum(f.Acres, f.Acres < 10 ? 2 : 0)} acres` : "Acres unknown";
-  const extra = [arr(f["Lead Signals"]).slice(0, 2).join(" · "), Number(f["CLT Score (0-100)"]) >= 70 ? "Good land-trust fit" : ""].filter(Boolean).join(" · ");
+  const extra = arr(f["Lead Signals"]).slice(0, 2).join(" · ");
   return h("a", { class: "leadcard", href: `#/lead/${r.id}` },
-    h("div", { class: "lc1" }, h("span", { class: "lcleft" }, h("b", {}, acres), cltApproved(f) ? h("span", { class: "badge clt" }, "🌲 CLT approved") : null), h("span", { class: `badge ${tone}` }, badge)),
+    h("div", { class: "lc1" }, h("span", { class: "lcleft" }, h("b", {}, acres), cltMarker(f)), h("span", { class: `badge ${tone}` }, badge)),
     h("div", { class: "lc2" }, place || "Location unknown"),
     h("div", { class: "lc3" }, niceName(first(f["Owner Name (lookup)"])) || "Owner unknown", extra ? h("span", {}, " · ", extra) : null));
 }
@@ -635,6 +640,22 @@ function landCard(id, f) {
     h("div", { class: "row2" }, look, mapLink));
 }
 
+// The land-trust check on a lead: what the maps say, and your approval.
+function cltCard(id, f, setStatus) {
+  const a = cltAssess(f);
+  const approved = cltApproved(f);
+  const setExit = async (v, msg) => { await api(`parcels/${id}`, { method: "PATCH", body: { "Exit Path": v } }); parcelsCache = null; toast(msg); leadView(id); };
+  if (!approved && !a) return null; // facts not looked up yet: nothing to say
+  const line = a ? `Map check ${a.score}/100${a.why.length ? ": " + a.why.join(", ") : ""}.` : "";
+  if (approved) return h("div", { class: "card cltcard ok" },
+    h("div", { class: "cltrow" }, h("span", { class: "badge clt" }, "🌲 CLT approved"), f.Status !== "Acquired for CLT" ? h("button", { class: "link quiet", type: "button", onclick: () => setExit("Undecided", "Approval removed.") }, "Undo") : null),
+    line ? h("p", { class: "muted small" }, line) : null);
+  return h("div", { class: "card cltcard" + (a.suggested ? " sug" : "") },
+    h("div", { class: "cltrow" }, a.suggested ? h("span", { class: "badge cltsug" }, "🌲 CLT suggested") : h("b", {}, "Land trust fit")),
+    h("p", { class: "small" }, line),
+    h("p", { class: "muted small" }, a.suggested ? "From public maps only. Visit the land before you approve: forest quality and gathering sites can't be seen from a map." : `Suggested at ${CLT_SUGGEST_AT}+. From public maps only.`),
+    h("button", { class: a.suggested ? "btn primary" : "btn", type: "button", onclick: () => setExit("Keep for CLT", "Approved for the land trust.") }, "Approve for CLT"));
+}
 function foldSection(id, title, summary, fields, values, open) {
   const err = h("p", { class: "form-error" });
   const form = h("form", { onsubmit: async (e) => {
@@ -698,6 +719,7 @@ async function leadView(id) {
       f["Caller Notes"] ? h("details", { class: "notesfold" }, h("summary", {}, "Caller notes"), h("pre", { class: "notes" }, f["Caller Notes"])) : null,
       h("div", { class: "nextstep" }, step, stepOut)),
     f.Notes ? h("div", { class: "card notecard" }, h("b", {}, "Notes"), h("p", {}, f.Notes)) : null,
+    cltCard(id, f, setStatus),
     landCard(id, f),
     h("h2", { class: "section" }, "Details"),
     h("div", { class: "folds" },

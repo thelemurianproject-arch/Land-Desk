@@ -21,6 +21,8 @@ export const SOURCES = {
   // overpass-api.de blocks automated cloud traffic (since Nov 2026), so we don't use it.
   // Private.coffee welcomes app use, including commercial, without sign-up. Only road surface and substations come from here.
   overpass: "https://overpass.private.coffee/api/interpreter",
+  // USGS Protected Areas Database (PAD-US): parks, refuges, game lands and conservation easements.
+  padus: "https://services.arcgis.com/v01gqwM5QqNysAAi/ArcGIS/rest/services/Protection_Mechanism_Category/FeatureServer/0/query",
 };
 
 // Florida DOR county numbers (alphabetical order + 10).
@@ -246,6 +248,25 @@ export async function usgsWater(rings: Ring[]): Promise<boolean> {
   const c = centroid(rings);
   return all.some((l) => l.some((p) => inAny(p, rings))) || frontageFeet(rings, all, 10) > 0 || bodies.some((b) => b.lines.some((r) => pointInRing(c, r)));
 }
+// Protected land touching or within about 150 m of the parcel (USGS PAD-US). Returns the nearest area's name, or null.
+export async function protectedNearby(rings: Ring[]): Promise<string | null> {
+  const body = new URLSearchParams({ geometry: JSON.stringify({ rings, spatialReference: { wkid: 4326 } }), geometryType: "esriGeometryPolygon", inSR: "4326",
+    spatialRel: "esriSpatialRelIntersects", distance: "150", units: "esriSRUnit_Meter", outFields: "Unit_Nm,Loc_Ds", returnGeometry: "false", resultRecordCount: "3", f: "json" });
+  const j = await getJSON(SOURCES.padus, { method: "POST", body: body.toString(), headers: { "Content-Type": "application/x-www-form-urlencoded" } }, 7000);
+  if (j?.error) throw new Error(j.error.message || "protected areas map error");
+  const a = (j?.features || [])[0]?.attributes;
+  return a ? String(a.Unit_Nm || a.Loc_Ds || "protected land").trim() : null;
+}
+// Forest type from land-cover classes: 41 deciduous, 42 evergreen, 43 mixed forest; open land counts as cleared.
+// The map can't tell planted pine from native pine, so the note says so.
+export function forestTypeFromClasses(cl: number[]): string | null {
+  if (!cl.length) return null;
+  const n = (set: number[]) => cl.filter((c) => set.includes(c)).length;
+  const forest = n([41, 42, 43, 90]);
+  if (n(NLCD.open) / cl.length >= 0.65) return "Cleared / field";
+  if (forest / cl.length < 0.5) return null;
+  return n([42]) > n([41, 43]) ? "Native conifer" : "Mixed native hardwood";
+}
 // Road surface tags and the nearest substation, from OpenStreetMap. Extra detail: the lookup works without it.
 const UNPAVED = /unpaved|gravel|dirt|ground|sand|compacted|grass|fine_gravel|earth|mud/;
 const PAVED = /^(paved|asphalt|concrete|chipseal|concrete:plates|paving_stones)$/;
@@ -307,7 +328,7 @@ export async function landStep(shape: Shape): Promise<LookupResult> {
   const pts = samplePoints(rings, 60), coverPts = samplePoints(rings, 6);
   // Hard budget: whatever hasn't answered in 9 seconds counts as "too slow" and is retried another day.
   const budget = <T,>(pr: Promise<T>) => { let t: any; return Promise.race([pr, new Promise<T>((_, no) => { t = setTimeout(() => no(new Error("too slow")), 9000); })]).finally(() => clearTimeout(t)); };
-  const [fl, lc, rd, wt, os] = await Promise.allSettled([floodShare(rings, pts), landCover(coverPts), censusRoads(rings), usgsWater(rings), osmExtras(rings, c)].map(budget));
+  const [fl, lc, rd, wt, os, pa] = await Promise.allSettled([floodShare(rings, pts), landCover(coverPts), censusRoads(rings), usgsWater(rings), osmExtras(rings, c), protectedNearby(rings)].map(budget));
   let wet = 0;
   if (fl.status === "fulfilled") { found.push("FEMA flood map"); wet = fl.value.pct; fields["Flood Zone"] = fl.value.pct >= 25; } else notes.push(`Flood map: ${fl.reason?.message || "no answer"}`);
   if (lc.status === "fulfilled" && lc.value.classes.length) {
@@ -315,6 +336,8 @@ export async function landStep(shape: Shape): Promise<LookupResult> {
     found.push("USGS land cover");
     fields.Cover = cv.cover; fields["Canopy Cover %"] = cv.canopy; wet = Math.max(wet, cv.wetPct);
     if (cv.waterPct > 0) fields["Water Present"] = true;
+    const ft = forestTypeFromClasses(lc.value.classes);
+    if (ft) { fields["Forest Type"] = ft; if (ft === "Native conifer") notes.push("Mostly pine: the map can't tell planted pine from native, so check on your visit."); }
   } else notes.push(`Land cover: ${lc.status === "rejected" ? lc.reason?.message || "no answer" : "no answer"}`);
   if (fl.status === "fulfilled" || (lc.status === "fulfilled" && lc.value.classes.length)) fields["Wet Ground %"] = wet;
   const extras = os.status === "fulfilled" ? os.value : null;
@@ -327,6 +350,8 @@ export async function landStep(shape: Shape): Promise<LookupResult> {
     else if (o.guessed) notes.push(`Road surface (${o.access === "Paved road" ? "paved" : "dirt"}) is a guess from the road's type: check it.`);
   } else notes.push(`Roads: ${rd.reason?.message || "no answer"}`);
   if (wt.status === "fulfilled") { found.push("USGS streams"); if (wt.value) fields["Water Present"] = true; } else notes.push(`Creeks and ponds: ${wt.reason?.message || "no answer"}`);
+  if (pa.status === "fulfilled") { found.push("USGS protected areas"); fields["Adjacent to Protected Land"] = !!pa.value; if (pa.value) notes.push(`Next to protected land: ${pa.value}.`); }
+  else notes.push(`Protected areas: ${pa.reason?.message || "no answer"}`);
   if (extras) { found.push("OpenStreetMap power"); if (extras.substationMi != null) fields["Substation Miles"] = extras.substationMi; }
   else notes.push(`Substation distance: ${os.status === "rejected" ? os.reason?.message || "no answer" : "no answer"}`);
   return { fields, found, notes };
@@ -340,7 +365,7 @@ export async function lookupFacts(p: Record<string, any>): Promise<LookupResult>
 }
 
 // Which facts the manager set by hand (auto lookups never overwrite them).
-export const FACT_FIELDS = ["Access", "Road Frontage (ft)", "Sewer & Water", "Wet Ground %", "Cover", "Busy Road", "Water Present", "Substation Miles", "Flood Zone", "Canopy Cover %", "Legal Road Access", "Latitude", "Longitude"];
+export const FACT_FIELDS = ["Access", "Road Frontage (ft)", "Sewer & Water", "Wet Ground %", "Cover", "Busy Road", "Water Present", "Substation Miles", "Flood Zone", "Canopy Cover %", "Legal Road Access", "Latitude", "Longitude", "Forest Type", "Adjacent to Protected Land"];
 export function setByYou(src: unknown): string[] {
   const m = String(src || "").match(/^Set by you: (.*)$/m);
   return m ? m[1].split(",").map((s) => s.trim()).filter(Boolean) : [];

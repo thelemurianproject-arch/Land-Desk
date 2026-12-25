@@ -81,6 +81,11 @@ const mapReply = (u, init) => {
       { attributes: { MTFCC: "S1710" }, geometry: { paths: [[[SQ.w, SQ.n + 0.00005], [SQ.e, SQ.n + 0.00005]]] } } ] };
   }
   if (h === "hydro.nationalmap.gov") return u.pathname.includes("/MapServer/6/") ? { features: [{ attributes: { ftype: 460 }, geometry: { paths: [[[SQ.w + 0.001, SQ.s - 0.001], [SQ.w + 0.001, SQ.n + 0.001]]] } }] } : { features: [] };
+  if (h === "services.arcgis.com" && u.pathname.includes("Protection_Mechanism_Category")) {
+    const g = new URLSearchParams(init.body || "");
+    assert.equal(g.get("distance"), "150"); assert.ok(JSON.parse(g.get("geometry")).rings.length);
+    return { features: [{ attributes: { Unit_Nm: "Raven Rock State Park", Loc_Ds: "State Park" } }] };
+  }
   if (h === "overpass.private.coffee") return { elements: [
     { type: "way", tags: { highway: "tertiary", surface: "asphalt" }, geometry: [{ lat: SQ.s - 0.00008, lon: SQ.w - 0.001 }, { lat: SQ.s - 0.00008, lon: SQ.e + 0.001 }] },
     { type: "node", tags: { power: "substation" }, lat: 35.4 + 0.0145, lon: -78.8 } ] };
@@ -901,13 +906,15 @@ test("land facts API: looks up a parcel, keeps your edits, and reprices from the
   assert.equal(f.Cover, "Mature timber"); assert.ok(f["Wet Ground %"] >= 25 && f["Wet Ground %"] <= 42, String(f["Wet Ground %"]));
   assert.equal(f["Flood Zone"], true); assert.ok(f["Substation Miles"] > 0.8 && f["Substation Miles"] < 1.0, String(f["Substation Miles"]));
   assert.ok(Math.abs(f.Latitude - 35.4018) < 0.001);
-  assert.match(f["Facts Source"], /^Auto \d{4}-\d\d-\d\d: NC OneMap parcels, FEMA flood map, USGS land cover, Census roads, USGS streams, OpenStreetMap power/);
+  assert.match(f["Facts Source"], /^Auto \d{4}-\d\d-\d\d: NC OneMap parcels, FEMA flood map, USGS land cover, Census roads, USGS streams, USGS protected areas, OpenStreetMap power/);
+  assert.equal(f["Forest Type"], "Native conifer"); assert.equal(f["Adjacent to Protected Land"], true);
+  assert.match(f["Facts Source"], /Next to protected land: Raven Rock State Park\./);
   assert.equal(f["Water Present"], true); assert.equal(f["Busy Road"], false);
   assert.deepEqual(f["Lead Signals"], ["Out-of-state owner"]); assert.match(f["Facts Source"], /out of state \(9 BAY ST, TAMPA, FL 33602\)/);
   assert.ok(!mapCalls.includes("overpass-api.de"));
   assert.ok(f["Best Buyer"]); assert.ok(f["Max Offer"] > 0 && f["Max Offer"] <= f["Best Buyer Price"]);
   assert.ok(f["Target Offer"] <= f["Max Offer"]);
-  assert.ok(r.found.length === 6, JSON.stringify(r));
+  assert.ok(r.found.length === 7, JSON.stringify(r));
   // you correct a fact: it's remembered and the next lookup leaves it alone
   await call(`parcels/${PID}`, { method: "PATCH", body: { Access: "Landlocked" } });
   assert.match(db.tbl95ljz29pzmCOYU[PID]["Facts Source"], /Set by you: Access/);
@@ -1025,7 +1032,7 @@ test("land facts: Johnston PINs, wrong-parcel guard, and which leads get looked 
   assert.equal(w.shape, null); assert.match(w.notes.join(" "), /0.62 acres .*may be a different parcel/);
   const base = { State: "NC", "APN / Parcel ID": "1 2", Status: "New lead" };
   assert.equal(needsFacts({ ...base }), true);
-  assert.equal(needsFacts({ ...base, "Facts Source": "Auto 2026-12-25: NC OneMap parcels, Census roads." }, "2026-12-26"), false);
+  assert.equal(needsFacts({ ...base, "Facts Source": "Auto 2026-12-25: NC OneMap parcels, Census roads, USGS protected areas." }, "2026-12-26"), false);
   assert.equal(needsFacts({ ...base, "Facts Source": "Auto 2026-12-25: NC OneMap parcels. Roads: fetch failed." }, "2026-12-25"), false); // once a day
   assert.equal(needsFacts({ ...base, "Facts Source": "Auto 2026-12-25: NC OneMap parcels. Roads: fetch failed." }, "2026-12-26"), true);
   assert.equal(needsFacts({ ...base, "Facts Source": "Auto 2026-12-24: NC OneMap parcels. No road found along the boundary." }, "2026-12-25"), true);
@@ -1096,4 +1103,31 @@ test("pricing copy: lookups reuse it for a few minutes; a fresh read sees change
   assert.equal((await loadPricing(60_000)).rates[0]["Price per Acre"], 4000); // reused copy
   assert.equal((await loadPricing()).rates[0]["Price per Acre"], 6000);       // fresh read
   assert.equal((await loadPricing(60_000)).rates[0]["Price per Acre"], 6000);
+});
+
+test("land-trust check: amber when the maps look right, emerald once you approve, nothing otherwise", async () => {
+  const { cltAssess, cltApproved } = await import("../src/clt.js");
+  const { forestTypeFromClasses } = await import("../lib/landfacts.mts");
+  assert.equal(forestTypeFromClasses([41, 41, 43, 42, 41, 90]), "Mixed native hardwood");
+  assert.equal(forestTypeFromClasses([42, 42, 42, 41, 42, 81]), "Native conifer");
+  assert.equal(forestTypeFromClasses([81, 82, 81, 71, 81, 41]), "Cleared / field");
+  assert.equal(forestTypeFromClasses([41, 81, 82, 21, 52, 52]), null);
+  const good = { "Canopy Cover %": 0.9, "Forest Type": "Mixed native hardwood", "Water Present": true, "Adjacent to Protected Land": true, Acres: 140, "Legal Road Access": true, Status: "New lead" };
+  const a = cltAssess(good);
+  assert.equal(a.score, 100); assert.equal(a.suggested, true);
+  assert.deepEqual(a.why, ["90% tree cover", "mixed native hardwood", "water on the land", "next to protected land", "140 acres"]);
+  assert.equal(cltAssess({ ...good, "Adjacent to Protected Land": false, "Water Present": false }).suggested, false); // 70
+  assert.equal(cltAssess({ ...good, "Canopy Cover %": 0.45 }).suggested, false); // too little forest
+  assert.equal(cltAssess({ ...good, Status: "Dead / pass" }).suggested, false);
+  assert.equal(cltAssess({ Acres: 300 }), null); // not looked up yet: no marker
+  assert.equal(cltApproved({ "Exit Path": "Keep for CLT" }), true);
+  assert.equal(cltApproved({ Status: "Acquired for CLT" }), true);
+  assert.equal(cltApproved({ "Exit Path": "Undecided" }), false);
+});
+test("leads looked up before Dec 26 get one more lookup for forest type and protected land", async () => {
+  const { needsFacts } = await import("../lib/factsrun.mts");
+  const base = { "APN / Parcel ID": "0599-27-1234", State: "NC", Status: "New lead" };
+  assert.equal(needsFacts({ ...base, "Facts Source": "Auto 2026-12-24: NC OneMap parcels, FEMA flood map, USGS land cover, Census roads, USGS streams" }, "2026-12-26"), true);
+  assert.equal(needsFacts({ ...base, "Facts Source": "Auto 2026-12-26: NC OneMap parcels, USGS land cover, Census roads, USGS streams, USGS protected areas" }, "2026-12-26"), false);
+  assert.equal(needsFacts({ ...base, "Facts Source": "Auto 2026-12-26: NC OneMap parcels, USGS land cover, Census roads. Protected areas: too slow." }, "2026-12-27"), true);
 });

@@ -53,7 +53,8 @@ export async function factsLand(id: string) {
 // - part of the lookup failed (roads, flood map, land cover or creeks): retried once a day;
 // - looked up on or before Dec 24, 2026 with "No road found" (an older version could read a slow road
 //   server as "landlocked"), "Couldn't find" on a Johnston-style parcel number, or an acreage so different
-//   it may have matched the wrong parcel (all fixed since).
+//   it may have matched the wrong parcel (all fixed since);
+// - looked up before forest type and protected land were added.
 export const needsFacts = (f: Record<string, any>, now = today()) => {
   const src = String(f["Facts Source"] || "");
   if (CLOSED_STAGES.includes(f.Status) || !f["APN / Parcel ID"] || !["NC", "FL"].includes(String(f.State || "").toUpperCase())) return false;
@@ -61,10 +62,12 @@ export const needsFacts = (f: Record<string, any>, now = today()) => {
   if (!line) return true;
   const when = (line.match(/^Auto (\d{4}-\d{2}-\d{2})/) || [])[1] || "";
   if (/nothing found[^\n]*(too slow|didn't answer|aborted)|didn't answer/.test(line)) return true;
-  if (when < now && /(Roads|Flood map|Land cover|Creeks and ponds): /.test(line)) return true;
+  if (when < now && /(Roads|Flood map|Land cover|Creeks and ponds|Protected areas): /.test(line)) return true;
   if (when <= "2026-12-24" && /No road found/.test(line)) return true;
   const gap = line.match(/State map shows ([\d.]+) acres \(your list says ([\d.]+)\)/);
   if (when <= "2026-12-24" && gap && (Number(gap[1]) / Number(gap[2]) < 0.5 || Number(gap[1]) / Number(gap[2]) > 2)) return true; // possibly the wrong parcel
+  // Looked up before forest type and protected land were added (Dec 25, 2026): once more, to fill them in.
+  if (when <= "2026-12-25" && !/USGS protected areas|Protected areas: /.test(line) && /USGS land cover|Census roads/.test(line)) return true;
   if (when <= "2026-12-24" && /Couldn't find/.test(line) && /^\d{6}-\d{2}-\d{4}/.test(String(f["APN / Parcel ID"]).trim())) return true;
   return false;
 };
