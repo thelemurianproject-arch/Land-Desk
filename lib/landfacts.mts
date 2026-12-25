@@ -277,7 +277,9 @@ export type Utilities = { sewerWater: "Public sewer" | "Public water only" | "We
 export async function waterSewer(rings: Ring[], state: string): Promise<Utilities | null> {
   const st = state.toUpperCase();
   if (st === "FL") {
-    const j = await arcPost(SOURCES.flwmi, { ...polyParams(rings), distance: "400", units: "esriSRUnit_Meter", outFields: "WW,DW", returnGeometry: "false", resultRecordCount: "1000" });
+    // A box about 400 m beyond the parcel's edges: the state's server refuses big detailed outlines with a buffer.
+    const b = bbox(rings), pad = 0.004;
+    const j = await arcPost(SOURCES.flwmi, { geometry: `${b.w - pad},${b.s - pad},${b.e + pad},${b.n + pad}`, geometryType: "esriGeometryEnvelope", inSR: "4326", spatialRel: "esriSpatialRelIntersects", outFields: "WW,DW", returnGeometry: "false", resultRecordCount: "2000" });
     const rows = (j?.features || []).map((f: any) => f.attributes || {});
     const sewer = rows.filter((a: any) => /^(Known|Likely)Sewer$/.test(a.WW)).length;
     const water = rows.filter((a: any) => /^(Known|Likely)Public$/.test(a.DW)).length;
