@@ -335,7 +335,7 @@ async function todayView() {
   if (pricing?.rates && (!pricing.rates.length || !pricing.settings?.offerPct)) items.push(todo({ count: "$", title: "Set your prices", sub: "So every lead gets a market value and an offer", href: "#/pricing" }));
   const needFacts = facts?.parcelIds?.length || 0;
   if (needFacts) {
-    const card = todo({ count: needFacts, title: needFacts === 1 ? "Lead needs land facts" : "Leads need land facts", sub: FJ.running ? `Looking up now: ${FJ.done} of ${FJ.total}` : "Filling in on their own (about 18 an hour). Tap to go faster", action: async () => {
+    const card = todo({ count: needFacts, title: needFacts === 1 ? "Lead needs land facts" : "Leads need land facts", sub: FJ.running ? `Looking up now: ${FJ.done} of ${FJ.total}` : "Filling in on their own (about 60 an hour). Tap to go faster", action: async () => {
       card.disabled = true; const out = h("div", { class: "tds" }); card.querySelector(".tds").replaceWith(out);
       await runFacts(facts.parcelIds, out); setTimeout(todayView, 2500);
     } });
