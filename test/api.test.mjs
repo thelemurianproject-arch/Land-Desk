@@ -793,7 +793,7 @@ test("pricing API: settings, rates, upload prices new leads, manual prices are n
   assert.equal((await call("pricing/rates", { method: "POST", body: { County: "Harnett", "Price per Acre": 0 } })).status, 400);
   assert.equal((await call("pricing/settings", { method: "POST", body: { offerPct: 40, fee: 15000 } })).status, 200);
   const pr = await (await call("pricing")).json();
-  assert.deepEqual(pr.settings, { offerPct: 40, fee: 15000, feeMin: 15000 }); // no lowest fee given: same as the fee
+  assert.deepEqual(pr.settings, { offerPct: 40, fee: 15000, feeMin: 1000 }); // no smallest fee given: a deal that keeps $1,000 is still worth doing
   assert.equal((await call("pricing/settings", { method: "POST", body: { offerPct: 40, fee: 15000, feeMin: 20000 } })).status, 400);
   assert.equal((await call("pricing/settings", { method: "POST", body: { offerPct: 40, fee: 15000, feeMin: 10000 } })).status, 200);
   assert.equal((await (await call("pricing")).json()).settings.feeMin, 10000);

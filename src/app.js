@@ -626,6 +626,7 @@ function landCard(id, f) {
       f["Max Offer"] ? h("div", { class: "offerline" },
         h("div", {}, h("span", { class: "muted small" }, "Open at"), h("b", {}, fmtMoney(Math.min(f["Target Offer"] || f["Max Offer"], f["Max Offer"])))),
         h("div", {}, h("span", { class: "muted small" }, "Walk away above"), h("b", {}, fmtMoney(f["Max Offer"])))) : null,
+      f["Max Offer"] ? feeRange(f) : null,
       h("details", { class: "notesfold" }, h("summary", {}, `Every buyer type (${fits.length} fit)`),
         h("div", { class: "bvlist" }, fits.slice(1).map((v) => h("div", { class: "bv" }, h("div", {}, h("b", {}, labels[v.key]), h("div", { class: "muted small" }, v.why)), h("b", {}, v.value ? fmtMoney(v.value) : "Ask"))),
           nofit.map((v) => h("div", { class: "bv off" }, h("div", {}, h("b", {}, labels[v.key]), h("div", { class: "muted small" }, v.why)), h("span", { class: "muted small" }, "No")))))
@@ -640,6 +641,19 @@ function landCard(id, f) {
     h("div", { class: "row2" }, look, mapLink));
 }
 
+// What you'd make on this lead: from your opening offer down to the walk-away price, which keeps your smallest fee.
+let feeSettings = null;
+function feeRange(f) {
+  const line = h("p", { class: "small feerange" });
+  const draw = (st) => {
+    const floor = Number(st?.feeMin ?? 1000) || 0;
+    const open = Math.min(f["Target Offer"] || f["Max Offer"], f["Max Offer"]);
+    const top = Math.max(floor, Math.round((Number(f["Max Offer"]) + floor - open) / 100) * 100);
+    line.replaceChildren("Your fee: about ", h("b", {}, fmtMoney(top)), " at the opening offer, and at least ", h("b", {}, fmtMoney(floor)), " up to the walk-away price.");
+  };
+  if (feeSettings) draw(feeSettings); else api("pricing").then((d) => { feeSettings = d.settings; draw(feeSettings); }).catch(() => line.remove());
+  return line;
+}
 // The land-trust check on a lead: what the maps say, and your approval.
 function cltCard(id, f, setStatus) {
   const a = cltAssess(f);
@@ -1423,6 +1437,7 @@ async function buyerView(id) {
 let pricingCounty = null;
 // Every pricing change reprices your open leads right away (leads you priced yourself are never changed).
 async function repriceAfter(msg) {
+  feeSettings = null;
   toast(`${msg} Repricing your leads…`);
   try {
     // The server reprices a batch at a time; keep asking until it's through every open lead.
@@ -1526,7 +1541,7 @@ async function pricingView(note) {
   // 1. Your offer
   const pct = h("input", { type: "number", min: 0, max: 100, step: 1, value: settings.offerPct || "", placeholder: "50", inputmode: "numeric" });
   const fee = h("input", { type: "number", min: 0, step: 500, value: settings.fee || "", placeholder: "15000", inputmode: "numeric" });
-  const feeMin = h("input", { type: "number", min: 0, step: 500, value: settings.feeMin ?? settings.fee ?? "", placeholder: "10000", inputmode: "numeric" });
+  const feeMin = h("input", { type: "number", min: 0, step: 500, value: settings.feeMin ?? 1000, placeholder: "1000", inputmode: "numeric" });
   const receipt = h("div", { class: "receipt" });
   const paint = () => {
     const ac = 50, per = 9000, market = ac * per, open = Math.round((market * (Number(pct.value) || 0)) / 100 / 100) * 100;
@@ -1535,7 +1550,9 @@ async function pricingView(note) {
       h("p", { class: "muted small" }, "Example: 50 acres worth $9,000 an acre, where the best buyer would pay $520,000."),
       h("div", { class: "rline" }, h("span", {}, "Market value"), h("b", {}, fmtMoney(market))),
       h("div", { class: "rline" }, h("span", {}, `You open at (${Number(pct.value) || 0}%)`), h("b", {}, fmtMoney(open))),
-      h("div", { class: "rline strong" }, h("span", {}, `Walk away above (best buyer − ${room}% − your lowest fee)`), h("b", {}, fmtMoney(walk))));
+      h("div", { class: "rline strong" }, h("span", {}, `Walk away above (best buyer − ${room}% − smallest fee)`), h("b", {}, fmtMoney(walk))),
+      h("div", { class: "rline" }, h("span", {}, "Your fee if they take your opening offer"), h("b", {}, fmtMoney(Math.max(0, Math.round(best * (1 - room / 100) - open))))),
+      h("div", { class: "rline" }, h("span", {}, "Your fee at the walk-away price"), h("b", {}, fmtMoney(Number(feeMin.value) || 0))));
   };
   [pct, fee, feeMin].forEach((i) => (i.oninput = paint)); paint();
   const saveErr = h("p", { class: "form-error" });
@@ -1544,8 +1561,8 @@ async function pricingView(note) {
     h("label", { class: "unitfield" }, h("span", {}, "Open at"), unit(pct, null, "% of market value")),
     h("div", { class: "formgrid" },
       h("label", { class: "unitfield" }, h("span", {}, "Fee you aim for"), unit(fee, "$")),
-      h("label", { class: "unitfield" }, h("span", {}, "Lowest fee you'd take"), unit(feeMin, "$"))),
-    h("p", { class: "muted small" }, "Your fee is flexible. Opening offers leave room for the fee you aim for. The walk-away number only protects your lowest fee, so you can negotiate in between."),
+      h("label", { class: "unitfield" }, h("span", {}, "Smallest fee worth doing"), unit(feeMin, "$"))),
+    h("p", { class: "muted small" }, "Always aim for the biggest fee you can get: opening offers leave room for it. A deal is still worth doing down to your smallest fee, so the walk-away number keeps at least that much for you when the buyer's numbers are tight."),
     receipt,
     h("button", { class: "btn primary", type: "button", onclick: async () => {
       saveErr.textContent = "";

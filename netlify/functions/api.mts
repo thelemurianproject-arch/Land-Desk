@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import { loginBlocked, loginFailed } from "../../lib/throttle.mts";
 import { newCode, codeId, codeIdsFor, hashCode, checkCode, makeSession, readSession, cookieFrom, setCookie, clearCookie, isSetupCode, normalizeCode } from "../../lib/session.mts";
 import { T, list, get, update, create, createMany, updateMany, remove, q, ConfigError } from "../../lib/airtable.mts";
-import { estimate, needsPricing, SET_BY_YOU, DEFAULTS, type Rate, type Settings } from "../../lib/pricing.mts";
+import { estimate, needsPricing, SET_BY_YOU, DEFAULTS, type Rate, type Settings, FEE_FLOOR_DEFAULT } from "../../lib/pricing.mts";
 import { priceLead } from "../../lib/leadprice.mts";
 import { loadPricing, forgetPricing } from "../../lib/pricingload.mts";
 import { runStateScan, scanSettings } from "../../lib/scanrun.mts";
@@ -516,7 +516,7 @@ export default async (req: Request, context: Context) => {
       }
       if (id === "settings" && method === "POST") {
         const b = await body(req);
-        const pct = Number(b.offerPct), fee = Number(b.fee) || 0, feeMin = b.feeMin == null || b.feeMin === "" ? fee : Number(b.feeMin) || 0;
+        const pct = Number(b.offerPct), fee = Number(b.fee) || 0, feeMin = b.feeMin == null || b.feeMin === "" ? Math.min(FEE_FLOOR_DEFAULT, fee) : Number(b.feeMin) || 0;
         if (!(pct >= 0 && pct <= 100)) throw new HttpError(400, "Offer percentage must be between 0 and 100");
         if (fee < 0 || feeMin < 0) throw new HttpError(400, "Assignment fee can't be negative");
         if (feeMin > fee) throw new HttpError(400, "Your lowest fee can't be more than the fee you aim for");

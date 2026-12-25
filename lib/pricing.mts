@@ -4,6 +4,9 @@
 export type Rate = { id?: string; County?: string; State?: string; "Min Acres"?: number; "Max Acres"?: number; "Price per Acre"?: number };
 // fee: the assignment fee you aim for (sets the opening offer). feeMin: the lowest you would take (sets the walk-away).
 export type Settings = { offerPct: number; fee: number; feeMin?: number };
+// The smallest fee that still makes a deal worth doing, when you haven't set one: you always aim for the full fee,
+// but a deal that leaves at least this much is still worth taking.
+export const FEE_FLOOR_DEFAULT = 1000;
 export const DEFAULTS: Settings = { offerPct: 0, fee: 0 };
 export const SET_BY_YOU = "Set by you";
 const CLOSED = ["Assigned to buyer", "Acquired for CLT", "Dead / pass"];
