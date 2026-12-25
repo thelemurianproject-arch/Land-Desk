@@ -18,8 +18,7 @@ import {
 } from "../../lib/skiptrace.mts";
 import {
   OutreachError, mailConfigured, mailMonthlyLimit, textingEnabled, textingConfigured, textHoursOK,
-  textDue, textBody, sendText, toE164, todayET as todayET2, ACTIVE_STAGES,
-} from "../../lib/outreach.mts";
+  textDue, textBody, sendText, toE164, todayET as todayET2, ACTIVE_STAGES, callHoursOK } from "../../lib/outreach.mts";
 import { runMail, findDueMail, mailMonthUsed } from "../../lib/mailrun.mts";
 import { cleanRow, dupKey, type CleanRow } from "../../lib/importlead.mts";
 import {
@@ -141,8 +140,11 @@ export default async (req: Request, context: Context) => {
 
     // --- Dial Queue (callers and manager)
     if (resource === "queue" && method === "GET") {
+      // Outside 8am-8pm Eastern nobody is callable, whatever Airtable's (slow-to-refresh) clock says. Inside the hours,
+      // a lead Airtable still marks "Wait - outside" (its clock hasn't caught up yet) is callable too.
+      if (!callHoursOK()) return json({ records: [], closed: true });
       const recs = await list(T.parcels, {
-        formula: `{Dial Status}='READY'`,
+        formula: `OR({Dial Status}='READY',{Dial Status}='Wait - outside 8am-8pm ET')`,
         fields: [...CALLER_READ, "Call Priority"],
         sort: [{ field: "Call Priority", direction: "desc" }],
         max: 300,
@@ -158,7 +160,8 @@ export default async (req: Request, context: Context) => {
       const rec = await get(T.parcels, id);
       const f = rec.fields;
       // Callers may only log calls on leads that are callable right now.
-      if (!isManager && f["Dial Status"] !== "READY") {
+      const callable = callHoursOK() && ["READY", "Wait - outside 8am-8pm ET"].includes(f["Dial Status"]);
+      if (!isManager && !callable) {
         throw new HttpError(409, "This lead is no longer in the Dial Queue. Refresh and take the next one.");
       }
       const fields = buildCallLog(f, { ...input, caller: user.name }, new Date());

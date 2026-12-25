@@ -289,7 +289,7 @@ async function dashboardView() {
     const tiles = [
       ["Total leads", R.length],
       ["Ready to call now", R.filter((r) => F(r)["Dial Status"] === "READY").length],
-      ["Hot leads", R.filter((r) => F(r)["Last Call Outcome"] === "Interested - send to manager").length],
+      ["Hot leads", R.filter((r) => needsCallback(F(r))).length],
       ["CLT suggested", R.filter((r) => !cltApproved(F(r)) && cltAssess(F(r))?.suggested).length],
       ["CLT approved", R.filter((r) => cltApproved(F(r))).length],
       ["Blocked by DNC", R.filter((r) => String(F(r)["Dial Status"] || "").includes("BLOCKED")).length],
@@ -321,7 +321,7 @@ async function todayView() {
     safe(loadParcels(true)), safe(api("skiptrace/status")), safe(api("skiptrace/candidates")), safe(api("scanlog")), safe(api("mail/status")), safe(api("pricing")), safe(api("facts/candidates"))]);
   if (!recs) return mount(shell("Today", errorBox(new Error("Couldn't load your leads. Pull down to refresh, or try again in a minute."))));
   const F = (r) => r.fields;
-  const hot = recs.filter((r) => F(r)["Last Call Outcome"] === "Interested - send to manager" && F(r).Status !== "Negotiating").length;
+  const hot = recs.filter((r) => needsCallback(F(r))).length;
   const ready = recs.filter((r) => F(r)["Dial Status"] === "READY").length;
   const acres = recs.reduce((t, r) => t + (Number(F(r).Acres) || 0), 0);
   const scan = log?.records?.[0]; const pullsLeft = scan && !scan.fields["Manual Pulls Done"] ? Number(scan.fields["Sources Needing Manual Pull"]) || 0 : 0;
@@ -391,6 +391,8 @@ const LEAD_FILTERS = [
   ["closed", "Closed", (f) => CLOSED.includes(f.Status)],
 ];
 const CLOSED = ["Assigned to buyer", "Acquired for CLT", "Dead / pass"];
+// Interested on the last call and you haven't started on the deal yet (not negotiating, under contract or closed).
+const needsCallback = (f) => f["Last Call Outcome"] === "Interested - send to manager" && !["Negotiating", "Under contract", ...CLOSED].includes(f.Status);
 // Owner steps shown as filters on Leads: they list owners (a person can hold several tracts) with the one action for each step.
 const LEAD_OWNER_FILTERS = [["waiting", "Waiting for your OK"], ["check", "To check"]];
 let leadsState = { f: "all", q: "", sort: "best", shown: 40 };

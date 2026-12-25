@@ -133,6 +133,9 @@ export async function sendMail(o: { id: string; fields: Record<string, any> }, p
 export const textingEnabled = () => process.env.TEXTING_ENABLED === "true";
 export const textingConfigured = () => Boolean(process.env.TWILIO_ACCOUNT_SID && process.env.TWILIO_AUTH_TOKEN && process.env.TWILIO_MESSAGING_SERVICE_SID);
 const requireMailFirst = () => process.env.TEXT_REQUIRE_MAIL !== "false";
+// Calling hours, 8am-8pm Eastern (every Wave 1 county is Eastern), checked on the server's own clock.
+// Airtable's Dial Status works the hour out with NOW(), which Airtable only refreshes every 15-60 minutes.
+export const callHoursOK = (d = now()) => { const h = hourET(d); return h >= 8 && h < 20; };
 // 11am-8pm Eastern = 8am-5pm Pacific: inside 8am-8pm for every continental US time zone.
 export const textHoursOK = (d = now()) => { const h = hourET(d); return h >= 11 && h < 20; };
 
@@ -147,9 +150,19 @@ export function textDue(o: Record<string, any>, p: Record<string, any>, today: s
   return { number: sent + 1 };
 }
 
+// County records list owners last name first ("BOOTH JOHN E" or "BOOTH, JOHN E"), so the first word isn't the first name.
+// "LAST, FIRST" and hand-typed "First Last" give a first name; ALL-CAPS names without a comma, companies, trusts and estates get "there".
+export function greetName(raw: unknown) {
+  const n = String(raw || "").trim();
+  if (!n || /\b(llc|inc|corp|co|trust|estate|heirs|ltd|lp|church|bank)\b/i.test(n)) return "there";
+  const m = n.match(/^[^,]+,\s*([A-Za-z'-]{2,})/);
+  // "Ann Lee" typed by hand (mixed case, no comma) is first-name-first; ALL-CAPS tax-roll names without a comma are not.
+  const first = m ? m[1] : n !== n.toUpperCase() ? n.split(/\s+/)[0] : "";
+  if (!/^[A-Za-z'-]{2,}$/.test(first)) return "there";
+  return first.charAt(0).toUpperCase() + first.slice(1).toLowerCase();
+}
 export function textBody(n: number, o: Record<string, any>, p: Record<string, any>, sender: string) {
-  const first = String(o["Owner Name"] || "").split(/[\s,]+/).filter(Boolean)[0] || "there";
-  const name = /llc|inc|trust|estate/i.test(String(o["Owner Name"])) ? "there" : first.charAt(0).toUpperCase() + first.slice(1).toLowerCase();
+  const name = greetName(o["Owner Name"]);
   const company = process.env.COMPANY_NAME || "our company";
   const county = p.County ? `${p.County} County` : "your county";
   const acres = p.Acres ? `${p.Acres} acres` : "land";

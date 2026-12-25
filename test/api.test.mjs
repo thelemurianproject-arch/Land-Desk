@@ -4,6 +4,9 @@ import assert from "node:assert/strict";
 import { makeSession } from "../lib/session.mts";
 import { buildCallLog, addBusinessDays, todayET } from "../lib/policy.mts";
 
+// Pin the clock to noon Eastern so calling-hours rules don't depend on when the tests run.
+const NOON_ET = "2026-12-14T17:00:00Z";
+process.env.NODE_ENV = "test"; process.env.TEST_NOW = NOON_ET;
 process.env.AIRTABLE_TOKEN = "test-token";
 process.env.AIRTABLE_BASE_ID = "appTEST";
 process.env.MANAGER_EMAIL = "boss@example.com";
@@ -111,6 +114,7 @@ globalThis.fetch = async (url, init = {}) => {
     const formula = u.searchParams.get("filterByFormula") || "";
     let recs = Object.entries(tbl).map(([rid, f]) => ({ id: rid, fields: { ...f } }));
     if (formula === "{Dial Status}='READY'") recs = recs.filter((r) => r.fields["Dial Status"] === "READY");
+    if (formula === "OR({Dial Status}='READY',{Dial Status}='Wait - outside 8am-8pm ET')") recs = recs.filter((r) => ["READY", "Wait - outside 8am-8pm ET"].includes(r.fields["Dial Status"]));
     const ids = [...formula.matchAll(/RECORD_ID\(\)='(rec\w+)'/g)].map((m) => m[1]);
     if (ids.length) recs = recs.filter((r) => ids.includes(r.id));
     const wanted = u.searchParams.getAll("fields[]");
@@ -412,7 +416,7 @@ test("mail sequence timing and stop rules", () => {
   assert.equal(mailDue({ ...mailOwner, "Mailing Address": "somewhere" }, activeLead, "2026-12-12"), null);
 });
 
-test("text rules: cleared, mailed first, max 2, stop on reply", () => {
+test("text rules: cleared, mailed first, max 2, stop on reply", async () => {
   const ok = { ...mailOwner, Phone: "(813) 555-0100", "DNC Status": "Clear", "Mail Step": 1, "Last Mail Date": "2026-12-01" };
   assert.equal(textDue(ok, activeLead, "2026-12-12").number, 1);
   assert.equal(textDue({ ...ok, "DNC Status": "Not checked" }, activeLead, "2026-12-12"), null);
@@ -426,6 +430,12 @@ test("text rules: cleared, mailed first, max 2, stop on reply", () => {
   const body = textBody(1, ok, activeLead, "Moon");
   assert.match(body, /^Hi Ann, this is Moon with Test Land Co\. We buy land in Polk County/);
   assert.match(body, /Reply STOP to opt out\.$/);
+  const { greetName } = await import("../lib/outreach.mts");
+  assert.equal(greetName("BOOTH, JOHN E"), "John");
+  assert.equal(greetName("BOOTH JOHN E"), "there"); // tax-roll order: never "Hi Booth"
+  assert.equal(greetName("Ann Lee"), "Ann");
+  assert.equal(greetName("SWANN GWENDOLYN HEIRS"), "there");
+  assert.equal(greetName("BOOTH, JOHN E FARMS LLC"), "there");
 });
 
 test("texting hours are 11am-8pm Eastern", () => {
@@ -461,7 +471,7 @@ test("texting endpoint refuses an owner who isn't cleared", async () => {
   db.tbl95ljz29pzmCOYU.recPPPPPPPPPPPPPP = { ...activeLead, Owner: ["recO1AAAAAAAAAAAA"] };
   const r = await call("texts/send/recO1AAAAAAAAAAAA", { method: "POST", body: { parcelId: "recPPPPPPPPPPPPPP" } });
   assert.equal(r.status, 409);
-  delete process.env.TEXTING_ENABLED; delete process.env.TEST_NOW;
+  delete process.env.TEXTING_ENABLED; process.env.TEST_NOW = NOON_ET;
 });
 
 test("STOP reply opts the owner out of calls and texts", async () => {
@@ -668,7 +678,8 @@ test("workflow: mail goes out (even to opted-out owners), No Mail stops it, text
     assert.equal(sent.filter((s) => s.via === "twilio").length, 1);
   } finally {
     globalThis.fetch = realFetch;
-    for (const k of ["LOB_API_KEY", "MAIL_FROM_ADDRESS", "TEXTING_ENABLED", "TWILIO_ACCOUNT_SID", "TWILIO_AUTH_TOKEN", "TWILIO_MESSAGING_SERVICE_SID", "TEST_NOW"]) delete process.env[k];
+    for (const k of ["LOB_API_KEY", "MAIL_FROM_ADDRESS", "TEXTING_ENABLED", "TWILIO_ACCOUNT_SID", "TWILIO_AUTH_TOKEN", "TWILIO_MESSAGING_SERVICE_SID"]) delete process.env[k];
+    process.env.TEST_NOW = NOON_ET;
   }
 });
 
@@ -1130,4 +1141,18 @@ test("leads looked up before Dec 26 get one more lookup for forest type and prot
   assert.equal(needsFacts({ ...base, "Facts Source": "Auto 2026-12-24: NC OneMap parcels, FEMA flood map, USGS land cover, Census roads, USGS streams" }, "2026-12-26"), true);
   assert.equal(needsFacts({ ...base, "Facts Source": "Auto 2026-12-26: NC OneMap parcels, USGS land cover, Census roads, USGS streams, USGS protected areas" }, "2026-12-26"), false);
   assert.equal(needsFacts({ ...base, "Facts Source": "Auto 2026-12-26: NC OneMap parcels, USGS land cover, Census roads. Protected areas: too slow." }, "2026-12-27"), true);
+});
+
+test("callers' queue closes at 8pm Eastern on the server's clock, even if Airtable still says READY", async () => {
+  setUser({ id: "u9", email: "c@example.com", roles: ["caller"], name: "Cal" });
+  db.tbl95ljz29pzmCOYU = { recLATE0000000001: { Status: "Ready to contact", "Dial Status": "READY", "Call Priority": 5 },
+    recLATE0000000002: { Status: "Ready to contact", "Dial Status": "Wait - outside 8am-8pm ET", "Call Priority": 4 } };
+  try {
+    process.env.TEST_NOW = "2026-12-15T01:30:00Z"; // 8:30pm Eastern: Airtable's clock hasn't caught up yet
+    const late = await (await call("queue")).json();
+    assert.equal(late.records.length, 0); assert.equal(late.closed, true);
+    assert.equal((await call("call/recLATE0000000001", { method: "POST", body: { outcome: "No answer / voicemail" } })).status, 409);
+    process.env.TEST_NOW = "2026-12-14T13:05:00Z"; // 8:05am Eastern: Airtable may still say "Wait"
+    assert.equal((await (await call("queue")).json()).records.length, 2);
+  } finally { process.env.TEST_NOW = NOON_ET; }
 });
