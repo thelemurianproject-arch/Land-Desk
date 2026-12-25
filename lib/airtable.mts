@@ -71,7 +71,7 @@ export async function list(
 ): Promise<Rec[]> {
   const out: Rec[] = [];
   let offset: string | undefined;
-  const max = opts.max ?? 2000;
+  const max = opts.max ?? 50000; // no silent cut-off as the lists grow
   do {
     const p = new URLSearchParams();
     if (opts.formula) p.set("filterByFormula", opts.formula);

@@ -3,7 +3,7 @@
   "version": "1.0.0",
   "description": "",
   "scripts": {
-    "build": "esbuild src/app.js --bundle --minify --format=esm --target=es2020 --outfile=public/app.js && cp node_modules/leaflet/dist/leaflet.css public/leaflet.css && cp -r node_modules/leaflet/dist/images public/ && node scripts/stamp.mjs",
+    "build": "rm -rf public/chunks && esbuild src/app.js --bundle --minify --format=esm --target=es2020 --splitting --outdir=public --entry-names=[name] --chunk-names=chunks/[name]-[hash] && cp node_modules/leaflet/dist/leaflet.css public/leaflet.css && cp -r node_modules/leaflet/dist/images public/ && node scripts/stamp.mjs",
     "test": "NODE_ENV=test node --test test/api.test.mjs",
     "pretest": "esbuild netlify/functions/api.mts --bundle --platform=node --format=esm --outfile=test/.api.bundle.mjs --log-level=warning && esbuild netlify/functions/sms-inbound.mts --bundle --platform=node --format=esm --outfile=test/.sms.bundle.mjs --log-level=warning"
   },

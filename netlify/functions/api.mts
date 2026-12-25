@@ -5,7 +5,7 @@ import { newCode, codeId, codeIdsFor, hashCode, checkCode, makeSession, readSess
 import { T, list, get, update, create, createMany, updateMany, remove, q, ConfigError } from "../../lib/airtable.mts";
 import { estimate, needsPricing, SET_BY_YOU, DEFAULTS, type Rate, type Settings } from "../../lib/pricing.mts";
 import { priceLead } from "../../lib/leadprice.mts";
-import { loadPricing } from "../../lib/pricingload.mts";
+import { loadPricing, forgetPricing } from "../../lib/pricingload.mts";
 import { runStateScan, scanSettings } from "../../lib/scanrun.mts";
 import { SCAN_COUNTIES } from "../../lib/statescan.mts";
 import { factsParcel, factsLand, factsCandidates } from "../../lib/factsrun.mts";
@@ -34,6 +34,7 @@ const json = (data: unknown, status = 200, extra: Record<string, string> = {}) =
   });
 
 type User = { id: string; name: string; role: "manager" | "caller" };
+const RECALC_BATCH = 200; // leads repriced per call
 const CLOSED_STAGES = ["Assigned to buyer", "Acquired for CLT", "Dead / pass"];
 // Write only what changed.
 function changed(cur: Record<string, any>, next: Record<string, any>) {
@@ -179,11 +180,16 @@ export default async (req: Request, context: Context) => {
       return json({ ok: true });
     }
 
+    // Saving anything can change prices, so this server copy re-reads them (land-facts lookups excepted).
+    if (method !== "GET" && resource !== "facts") forgetPricing();
+
     // ===== Everything below is manager-only =====
     needManager();
 
     if (resource === "parcels" && !id && method === "GET") {
-      const recs = await list(T.parcels, { sort: [{ field: "Call Priority", direction: "desc" }] });
+      // The list leaves out each lead's map outline (by far its biggest field); the lead and map pages load it.
+      const recs = await list(T.parcels, { sort: [{ field: "Call Priority", direction: "desc" }], max: 50000 });
+      for (const r of recs) delete r.fields["Parcel Shape"];
       return json({ records: recs });
     }
     if (resource === "parcels" && !id && method === "POST") {
@@ -546,12 +552,15 @@ export default async (req: Request, context: Context) => {
         if (!(price > 0)) throw new HttpError(400, "Enter a price per acre");
         return json(await update(T.rates, sub, { "Price per Acre": price }));
       }
+      // Reprices open leads a batch at a time, so it never runs into the time limit.
+      // The app calls again with ?start=<next> until next is null, and adds up the counts.
       if (id === "recalc" && method === "POST") {
-        const pc = await loadPricing();
-        const recs = await list(T.parcels, {});
+        const start = Math.max(0, Number(new URL(req.url).searchParams.get("start")) || 0);
+        const [pc, recs] = await Promise.all([loadPricing(), list(T.parcels, { max: 50000 })]);
+        const open = recs.filter((r) => !CLOSED_STAGES.includes(r.fields.Status)).sort((a, b) => a.id.localeCompare(b.id));
+        const batch = open.slice(start, start + RECALC_BATCH);
         const ups: { id: string; fields: Record<string, any> }[] = []; let noRate = 0, mine = 0;
-        for (const r of recs) {
-          if (CLOSED_STAGES.includes(r.fields.Status)) continue;
+        for (const r of batch) {
           if (r.fields["Price Source"] === SET_BY_YOU) mine++;
           const out = priceLead(r.fields, pc.rates, pc.settings, pc.buyers, pc.cfg);
           if (needsPricing(r.fields) && !out["Est. Market Value"]) noRate++;
@@ -559,7 +568,8 @@ export default async (req: Request, context: Context) => {
           if (Object.keys(d).length) ups.push({ id: r.id, fields: d });
         }
         await updateMany(T.parcels, ups);
-        return json({ updated: ups.length, noRate, setByYou: mine });
+        const next = start + RECALC_BATCH < open.length ? start + RECALC_BATCH : null;
+        return json({ updated: ups.length, noRate, setByYou: mine, next, total: open.length });
       }
     }
 

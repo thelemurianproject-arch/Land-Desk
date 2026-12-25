@@ -1064,3 +1064,36 @@ test("owner merging: same name and mailing address become one record; conflicts 
   setUser({ id: "u1", email: "c@example.com", roles: ["caller"] });
   assert.equal((await call("owners/merge", { method: "POST" })).status, 403);
 });
+
+// ---------- scaling: batched repricing, light leads list, pricing cache ----------
+test("repricing works in batches until every open lead is done", async () => {
+  setUser({ id: "u2", email: "boss@example.com", roles: ["manager"] });
+  db.tblwJnKjqJ3CaD4x9 = { recR1: { County: "Harnett", State: "NC", "Min Acres": 0, "Max Acres": null, "Price per Acre": 4000 } };
+  db.tbl1HQtDkJiLXLLzW = {}; db.tbllhqenJ3Flre8mE = {};
+  await call("pricing/settings", { method: "POST", body: { offerPct: 50, fee: 0 } });
+  db.tbl95ljz29pzmCOYU = {};
+  for (let i = 0; i < 450; i++) db.tbl95ljz29pzmCOYU[`recB${String(i).padStart(14, "0")}`] = { County: "Harnett", State: "NC", Acres: 10, Status: "New lead" };
+  db.tbl95ljz29pzmCOYU.recCLOSED00000001 = { County: "Harnett", State: "NC", Acres: 10, Status: "Dead / pass" };
+  let start = 0, updated = 0, calls = 0;
+  do { const r = await (await call(`pricing/recalc?start=${start}`, { method: "POST" })).json(); updated += r.updated; start = r.next; calls++; assert.equal(r.total, 450); } while (start != null);
+  assert.equal(calls, 3); assert.equal(updated, 450);
+  assert.ok(Object.entries(db.tbl95ljz29pzmCOYU).every(([id, p]) => id === "recCLOSED00000001" ? !p["Target Offer"] : p["Target Offer"] === 20000));
+});
+test("the leads list leaves out map outlines; the lead page still has them", async () => {
+  setUser({ id: "u2", email: "boss@example.com", roles: ["manager"] });
+  db.tbl95ljz29pzmCOYU = { recSHAPE000000001: { County: "Harnett", State: "NC", Acres: 5, "Parcel Shape": JSON.stringify({ rings: [SQ_RING] }) } };
+  const all = await (await call("parcels")).json();
+  assert.equal(all.records.length, 1); assert.ok(!("Parcel Shape" in all.records[0].fields));
+  const one = await (await call("parcels/recSHAPE000000001")).json();
+  assert.ok(one.record.fields["Parcel Shape"]);
+});
+test("pricing copy: lookups reuse it for a few minutes; a fresh read sees changes", async () => {
+  const { loadPricing, forgetPricing } = await import("../lib/pricingload.mts");
+  db.tblwJnKjqJ3CaD4x9 = { recR1: { County: "Harnett", State: "NC", "Min Acres": 0, "Max Acres": null, "Price per Acre": 4000 } };
+  forgetPricing();
+  assert.equal((await loadPricing(60_000)).rates[0]["Price per Acre"], 4000);
+  db.tblwJnKjqJ3CaD4x9.recR1["Price per Acre"] = 6000;
+  assert.equal((await loadPricing(60_000)).rates[0]["Price per Acre"], 4000); // reused copy
+  assert.equal((await loadPricing()).rates[0]["Price per Acre"], 6000);       // fresh read
+  assert.equal((await loadPricing(60_000)).rates[0]["Price per Acre"], 6000);
+});

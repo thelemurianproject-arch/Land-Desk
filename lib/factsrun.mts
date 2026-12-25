@@ -40,7 +40,7 @@ export async function factsLand(id: string) {
   const auto = `Auto ${today()}: ${r.found.join(", ")}${r.notes.length ? ". " + sentences(r.notes) : ""}`;
   rec = await update(T.parcels, id, { ...keepMine(r.fields, mine), "Facts Source": sourceText(auto, mine) });
   if (!CLOSED_STAGES.includes(rec.fields.Status)) {
-    const pc = await loadPricing();
+    const pc = await loadPricing(5 * 60_000);
     const d = changed(rec.fields, priceLead(rec.fields, pc.rates, pc.settings, pc.buyers, pc.cfg));
     if (Object.keys(d).length) rec = await update(T.parcels, id, d);
   }

@@ -3,7 +3,17 @@ import { T, list } from "./airtable.mts";
 import { DEFAULTS, type Rate, type Settings } from "./pricing.mts";
 import { mergeConfig } from "./valuation.mts";
 
-export async function loadPricing() {
+// maxAgeMs > 0 reuses a copy loaded that recently (for background lookups that reprice one lead at a time).
+// Anything that shows or saves pricing passes nothing and always reads fresh.
+let cached: { at: number; value: Awaited<ReturnType<typeof readPricing>> } | null = null;
+export function forgetPricing() { cached = null; }
+export async function loadPricing(maxAgeMs = 0) {
+  if (maxAgeMs > 0 && cached && Date.now() - cached.at < maxAgeMs) return cached.value;
+  const value = await readPricing();
+  cached = { at: Date.now(), value };
+  return value;
+}
+async function readPricing() {
   const [rateRecs, setRecs, buyers] = await Promise.all([list(T.rates, {}), list(T.settings, {}), list(T.buyers, {})]);
   const rates: Rate[] = rateRecs.map((r) => ({ id: r.id, ...r.fields }));
   const val = (name: string) => Number(setRecs.find((r) => r.fields.Name === name)?.fields.Value) || 0;

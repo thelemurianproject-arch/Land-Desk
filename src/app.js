@@ -1,4 +1,3 @@
-import L from "leaflet";
 import { RULES, TRACKS, VOICEMAIL, DISCOVERY, OBJECTIONS, trackKey, fill } from "./scripts.js";
 import { parseCSV, TARGETS, autoMap, buildRows } from "./importer.js";
 
@@ -538,15 +537,6 @@ const COUNTY_GIS = {
   "polk|FL": ["Polk Property Appraiser map", "https://map.polkpa.org/"],
 };
 const countyGis = (f) => COUNTY_GIS[`${String(f.County || "").toLowerCase().replace(/\s+county$/, "").trim()}|${String(f.State || "").toUpperCase()}`] || null;
-// Draws an ArcGIS map service (parcel lines, flood zones) as map tiles.
-const ArcLayer = L.TileLayer.extend({
-  getTileUrl(c) {
-    const b = this._tileCoordsToBounds(c), crs = this._map.options.crs;
-    const sw = crs.project(b.getSouthWest()), ne = crs.project(b.getNorthEast());
-    return `${this.options.service}/export?bbox=${sw.x},${sw.y},${ne.x},${ne.y}&bboxSR=3857&imageSR=3857&size=256,256&format=png32&transparent=true&f=image&layers=show:${this.options.layer}`;
-  },
-});
-function loadLeafletCss() { if (!document.querySelector('link[href="/leaflet.css"]')) document.head.append(h("link", { rel: "stylesheet", href: "/leaflet.css" })); }
 async function mapView(id) {
   mount(shell("", loading()));
   let data; try { data = await api(`parcels/${id}`); } catch (e) { return mount(shell("Map", errorBox(e))); }
@@ -569,20 +559,9 @@ async function mapView(id) {
       f.Latitude && f.Longitude ? h("a", { class: "btn", href: `https://www.google.com/maps/@${f.Latitude},${f.Longitude},600m/data=!3m1!1e3`, target: "_blank", rel: "noopener" }, "Google Maps") : null),
     gis ? h("p", { class: "muted small mid" }, "The county's official map. The parcel number is copied for you: paste it into their search.") : null));
   if (!(shape || (f.Latitude && f.Longitude))) return;
-  loadLeafletCss();
-  const map = L.map(box, { zoomControl: true, attributionControl: true });
-  const sat = L.tileLayer("https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}", { maxZoom: 19, attribution: "Imagery © Esri" }).addTo(map);
-  const streets = L.tileLayer("https://server.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/{z}/{y}/{x}", { maxZoom: 19, attribution: "© Esri" });
-  const overlays = {};
-  if (String(f.State || "").toUpperCase() === "NC") overlays["Parcel lines"] = new ArcLayer("", { service: "https://services.nconemap.gov/secure/rest/services/NC1Map_Parcels/MapServer", layer: 1, minZoom: 14, maxZoom: 19, opacity: 0.9, attribution: "Parcels: NC OneMap" }).addTo(map);
-  overlays["Flood zones"] = new ArcLayer("", { service: "https://hazards.fema.gov/arcgis/rest/services/public/NFHL/MapServer", layer: 28, maxZoom: 19, opacity: 0.45, attribution: "Flood: FEMA" }).addTo(map);
-  if (shape?.rings?.length) {
-    const poly = L.polygon(shape.rings.map((r) => r.map(([x, y]) => [y, x])), { color: "#ffd84d", weight: 3, fillOpacity: 0.08 }).addTo(map);
-    overlays["This parcel"] = poly;
-    map.fitBounds(poly.getBounds(), { padding: [20, 20] });
-  } else map.setView([f.Latitude, f.Longitude], 16);
-  L.control.layers({ Satellite: sat, Streets: streets }, overlays, { collapsed: true }).addTo(map);
-  setTimeout(() => map.invalidateSize(), 50);
+  // The map code loads only when a map opens, so the rest of the app starts faster.
+  try { (await import("./map.js")).drawMap(box, f, shape); }
+  catch { box.replaceChildren(h("div", { class: "card" }, h("p", {}, "The map didn't load. Check your connection and try again."))); }
 }
 
 // ---------- Who pays most: land facts and buyer types
@@ -1391,8 +1370,15 @@ let pricingCounty = null;
 async function repriceAfter(msg) {
   toast(`${msg} Repricing your leads…`);
   try {
-    const r = await api("pricing/recalc", { method: "POST" }); parcelsCache = null;
-    toast(`${msg} ${fmtNum(r.updated)} ${r.updated === 1 ? "lead" : "leads"} repriced.`);
+    // The server reprices a batch at a time; keep asking until it's through every open lead.
+    let start = 0, updated = 0;
+    do {
+      const r = await api(`pricing/recalc?start=${start}`, { method: "POST" });
+      updated += r.updated || 0; start = r.next;
+      if (start != null) toast(`${msg} Repricing your leads… ${fmtNum(start)} of ${fmtNum(r.total)}`);
+    } while (start != null);
+    parcelsCache = null;
+    toast(`${msg} ${fmtNum(updated)} ${updated === 1 ? "lead" : "leads"} repriced.`);
   } catch (x) { toast(`${msg} Repricing didn't finish (${x.message}). Save again to retry.`, "bad"); }
   pricingView();
 }
