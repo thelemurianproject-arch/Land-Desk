@@ -1864,7 +1864,6 @@ async function usersView(topNote) {
 }
 
 // ---------- router
-if (/\.netlify\.app$/.test(location.hostname)) document.documentElement.classList.add("nf-badge");
 
 // Remember where you came from, so pages reached from somewhere else can offer "‹ Back".
 const NAV = { prev: null, cur: location.hash };

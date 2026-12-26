@@ -491,13 +491,6 @@ details.login > summary .lc3 { font-weight: 400; }
 .taskhead { min-width: 0; }
 .taskhead .tick { min-width: 0; }
 
-/* Netlify's "Powered by Netlify" badge floats over the bottom-right corner on netlify.app: keep the tabs above it. */
-@media (max-width: 759px) {
-  html.nf-badge .tabbar { padding-bottom: calc(env(safe-area-inset-bottom) + 66px); }
-  html.nf-badge .main { padding-bottom: 10rem; }
-  html.nf-badge .callbar { bottom: calc(72px + 66px + env(safe-area-inset-bottom)); }
-}
-html.nf-badge .main { padding-bottom: 7rem; }
 .countycard > summary b { flex: none; }
 .cc-title { flex: 1; display: grid; gap: .1rem; min-width: 0; }
 .cc-title b { font-size: 1.05rem; }
