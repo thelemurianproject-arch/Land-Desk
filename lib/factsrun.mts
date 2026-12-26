@@ -47,17 +47,29 @@ export async function factsLand(id: string) {
   return { record: rec, found: r.found, notes: r.notes, next: null };
 }
 
-// Leads that need an automatic lookup, newest first. Once a lookup has found facts, a lead is never
-// looked up again on its own: only when you tap "Look up from maps" on the lead.
+// Leads that need a lookup, newest first:
 // - never looked up;
-// - looked up, but the map servers didn't answer at all, so nothing was found: tried again once a day.
+// - the map servers didn't answer last time (retried right away);
+// - part of the lookup failed (roads, flood map, land cover or creeks): retried once a day;
+// - looked up on or before Dec 24, 2026 with "No road found" (an older version could read a slow road
+//   server as "landlocked"), "Couldn't find" on a Johnston-style parcel number, or an acreage so different
+//   it may have matched the wrong parcel (all fixed since);
+// - looked up before the building map and water/sewer checks were added.
 export const needsFacts = (f: Record<string, any>, now = today()) => {
   const src = String(f["Facts Source"] || "");
   if (CLOSED_STAGES.includes(f.Status) || !f["APN / Parcel ID"] || !["NC", "FL"].includes(String(f.State || "").toUpperCase())) return false;
   const line = src.split("\n").find((l) => /^Auto /.test(l));
   if (!line) return true;
   const when = (line.match(/^Auto (\d{4}-\d{2}-\d{2})/) || [])[1] || "";
-  return when < now && /^Auto [\d-]+: nothing found[^\n]*(too slow|didn't answer|aborted)/.test(line);
+  if (/nothing found[^\n]*(too slow|didn't answer|aborted)|didn't answer/.test(line)) return true;
+  if (when < now && /(Roads|Flood map|Land cover|Creeks and ponds|Protected areas|Buildings|Water and sewer): /.test(line)) return true;
+  if (when <= "2026-12-24" && /No road found/.test(line)) return true;
+  const gap = line.match(/State map shows ([\d.]+) acres \(your list says ([\d.]+)\)/);
+  if (when <= "2026-12-24" && gap && (Number(gap[1]) / Number(gap[2]) < 0.5 || Number(gap[1]) / Number(gap[2]) > 2)) return true; // possibly the wrong parcel
+  // Looked up before the building map and water/sewer checks were added (Dec 25, 2026): once more, to fill them in.
+  if (when <= "2026-12-26" && !/USA Structures|Buildings: /.test(line) && /USGS land cover|Census roads/.test(line)) return true;
+  if (when <= "2026-12-24" && /Couldn't find/.test(line) && /^\d{6}-\d{2}-\d{4}/.test(String(f["APN / Parcel ID"]).trim())) return true;
+  return false;
 };
 export async function factsCandidates() {
   const recs = await list(T.parcels, { fields: ["Status", "APN / Parcel ID", "State", "Facts Source", "Date Found"], max: 20000 });

@@ -1,5 +1,4 @@
-// Every 3 minutes, looks up land facts for up to 3 new leads, so nobody has to tap "Look up from maps".
-// A lead that already has facts is never looked up again here; tap the button on the lead to redo it.
+// Every 3 minutes, looks up land facts for up to 3 leads (about 60 an hour), so nobody has to tap "Look up from maps".
 // When nothing needs a lookup, a run only reads the lead list and stops.
 import type { Config } from "@netlify/functions";
 import { factsCandidates, factsParcel, factsLand } from "../../lib/factsrun.mts";
