@@ -16,9 +16,10 @@ const STEPS = {
     { sel: ".pagehead .btn", title: "Find leads", text: "Bring in new properties: the county records scan, the notice scan, uploads, adding one by hand, and the hand-pull list." },
     { sel: ".searchrow input", title: "Search", text: "Find a lead by owner name, county or parcel number." },
     { sel: ".searchrow select", title: "Sort", text: "Best first puts the leads most likely to sell on top. You can also sort by size or by newest." },
+    { sel: ".ownernudge", title: "Owner steps", text: "When owners need a phone number, a Do Not Call check or your OK, it shows here. Tap the button to go straight to it." },
     { sel: ".chipbtn", has: "Ready to call", title: "Ready to call", text: "Leads your callers can call now: a cleared number and the right stage." },
     { sel: ".chipbtn.owner", has: "Waiting", title: "Waiting for your OK", text: "Owners whose numbers passed the Do Not Call checks. Approve them here to send their leads to your callers." },
-    { sel: ".chipbtn.owner", has: "To check", title: "To check", text: "Owners who still need a phone number or a Do Not Call check. One button runs both." },
+    { sel: ".chipbtn.owner", has: "To check", title: "To check", text: "Owners who still need a phone number or a Do Not Call check. Tap it, then Find numbers and check: one button runs the skip trace and the Do Not Call check." },
     { sel: ".leadcard", title: "A lead", text: "One property: acres, county, owner and why it's a lead. The right-hand tag is its stage. 🌲 emerald = CLT approved, 🌲 amber = CLT suggested, 🏠 red = a building on the map. Tap to open it." },
   ],
   lead: [

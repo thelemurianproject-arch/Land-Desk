@@ -474,12 +474,17 @@ async function leadsView() {
         h("p", { class: "center-link" }, h("a", { href: "#/owners?f=cleared" }, "All owners, including cleared and blocked")));
       return;
     }
+    // Owner work waiting? Say so above the list, one tap from the filter that has the button.
+    const nCheck = w ? ownerCount(w, "check") : 0, nWait = w ? ownerCount(w, "waiting") : 0;
+    const ownerNudge = nCheck || nWait ? h("div", { class: "card ownernudge" },
+      nCheck ? h("div", { class: "onrow" }, h("span", {}, `${fmtNum(nCheck)} ${nCheck === 1 ? "owner needs" : "owners need"} a phone number or Do Not Call check`), h("button", { class: "btn primary", type: "button", onclick: pick("check") }, "Find numbers")) : null,
+      nWait ? h("div", { class: "onrow" }, h("span", {}, `${fmtNum(nWait)} clean ${nWait === 1 ? "number is" : "numbers are"} waiting for your OK`), h("button", { class: "btn", type: "button", onclick: pick("waiting") }, "Review")) : null) : null;
     const test = LEAD_FILTERS.find(([k]) => k === leadsState.f)[2];
     let R = base.filter((r) => test(r.fields));
     if (leadsState.sort === "big") R = [...R].sort((a, b) => (Number(b.fields.Acres) || 0) - (Number(a.fields.Acres) || 0));
     if (leadsState.sort === "new") R = [...R].sort((a, b) => String(b.fields["Date Found"] || "").localeCompare(String(a.fields["Date Found"] || "")));
     const empty = { ready: "Nobody is ready to call right now.", interested: "No interested owners yet.", new: "No new leads.", closed: "Nothing closed yet." }[leadsState.f] || "No leads yet. Tap Find leads to bring some in.";
-    list.replaceChildren(h("div", { class: "leadlist" },
+    list.replaceChildren(leadsState.f === "all" ? ownerNudge : null, h("div", { class: "leadlist" },
       ...(R.length ? R.slice(0, leadsState.shown).map(leadCard) : [h("div", { class: "card empty" }, q ? "No leads match your search." : empty)]),
       R.length > leadsState.shown ? h("button", { class: "btn wide", type: "button", onclick: () => { leadsState.shown += 40; draw(); } }, `Show more (${R.length - leadsState.shown} left)`) : null));
   };
