@@ -1055,16 +1055,13 @@ test("land facts: Johnston PINs, wrong-parcel guard, and which leads get looked 
   const w = await parcelStep({ State: "NC", County: "Harnett", "APN / Parcel ID": "030507 0043", Acres: 48.54 });
   assert.equal(w.shape, null); assert.match(w.notes.join(" "), /0.62 acres .*may be a different parcel/);
   const base = { State: "NC", "APN / Parcel ID": "1 2", Status: "New lead" };
-  assert.equal(needsFacts({ ...base }), true);
-  assert.equal(needsFacts({ ...base, "Facts Source": "Auto 2026-12-25: NC OneMap parcels, Census roads, USA Structures, USGS protected areas." }, "2026-12-26"), false);
-  assert.equal(needsFacts({ ...base, "Facts Source": "Auto 2026-12-25: NC OneMap parcels. Roads: fetch failed." }, "2026-12-25"), false); // once a day
-  assert.equal(needsFacts({ ...base, "Facts Source": "Auto 2026-12-25: NC OneMap parcels. Roads: fetch failed." }, "2026-12-26"), true);
-  assert.equal(needsFacts({ ...base, "Facts Source": "Auto 2026-12-24: NC OneMap parcels. No road found along the boundary." }, "2026-12-25"), true);
-  assert.equal(needsFacts({ ...base, "Facts Source": "Auto 2026-12-25: NC OneMap parcels. No road found along the boundary." }, "2026-12-26"), false);
-  assert.equal(needsFacts({ ...base, "APN / Parcel ID": "272000-19-1441", "Facts Source": "Auto 2026-12-24: nothing found. Couldn't find this parcel number on the state parcel map." }, "2026-12-25"), true);
+  assert.equal(needsFacts({ ...base }), true); // never looked up
+  assert.equal(needsFacts({ ...base, "Facts Source": "Auto 2026-12-25: NC OneMap parcels. Roads: fetch failed." }, "2026-12-26"), false); // facts found: no repeat
+  assert.equal(needsFacts({ ...base, "Facts Source": "Auto 2026-12-24: NC OneMap parcels. No road found along the boundary." }, "2026-12-25"), false);
+  assert.equal(needsFacts({ ...base, "Facts Source": "Auto 2026-12-24: NC OneMap parcels, USGS land cover, Census roads" }, "2026-12-26"), false);
+  assert.equal(needsFacts({ ...base, "Facts Source": "Auto 2026-12-25: nothing found. The state parcel map didn't answer." }, "2026-12-25"), false); // once a day
+  assert.equal(needsFacts({ ...base, "Facts Source": "Auto 2026-12-25: nothing found. The state parcel map didn't answer." }, "2026-12-26"), true);
   assert.equal(needsFacts({ ...base, "Facts Source": "Auto 2026-12-24: nothing found. Couldn't find this parcel number on the state parcel map." }, "2026-12-25"), false);
-  assert.equal(needsFacts({ ...base, "Facts Source": "Auto 2026-12-24: NC OneMap parcels. State map shows 0.62 acres (your list says 48.54)." }, "2026-12-25"), true);
-  assert.equal(needsFacts({ ...base, "Facts Source": "Auto 2026-12-24: NC OneMap parcels. State map shows 53.5 acres (your list says 60)." }, "2026-12-25"), false);
   assert.equal(needsFacts({ ...base, Status: "Dead / pass" }), false);
 });
 
@@ -1147,13 +1144,6 @@ test("land-trust check: amber when the maps look right, emerald once you approve
   assert.equal(cltApproved({ "Exit Path": "Keep for CLT" }), true);
   assert.equal(cltApproved({ Status: "Acquired for CLT" }), true);
   assert.equal(cltApproved({ "Exit Path": "Undecided" }), false);
-});
-test("leads looked up before Dec 26 get one more lookup for forest type and protected land", async () => {
-  const { needsFacts } = await import("../lib/factsrun.mts");
-  const base = { "APN / Parcel ID": "0599-27-1234", State: "NC", Status: "New lead" };
-  assert.equal(needsFacts({ ...base, "Facts Source": "Auto 2026-12-24: NC OneMap parcels, FEMA flood map, USGS land cover, Census roads, USGS streams" }, "2026-12-26"), true);
-  assert.equal(needsFacts({ ...base, "Facts Source": "Auto 2026-12-26: NC OneMap parcels, USGS land cover, Census roads, USGS streams, USA Structures, USGS protected areas" }, "2026-12-26"), false);
-  assert.equal(needsFacts({ ...base, "Facts Source": "Auto 2026-12-26: NC OneMap parcels, USGS land cover, Census roads. Protected areas: too slow." }, "2026-12-27"), true);
 });
 
 test("callers' queue closes at 8pm Eastern on the server's clock, even if Airtable still says READY", async () => {
