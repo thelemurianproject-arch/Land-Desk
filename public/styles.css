@@ -504,3 +504,18 @@ details.login > summary .lc3 { font-weight: 400; }
 
 /* Long setting names (TWILIO_MESSAGING_SERVICE_SID) and web addresses wrap instead of pushing the page wider than the phone. */
 .card p, .card li, .card dd, .notesfold li { overflow-wrap: anywhere; }
+
+/* Tutorial mode: the ? button, a dimmed page with one part lit up, and a pop-up that explains it. */
+.top .tourbtn { width: 34px; height: 34px; flex: none; border-radius: 50%; border: 2px solid var(--sand); background: transparent; color: var(--sand); font-weight: 700; font-size: 1.05rem; cursor: pointer; padding: 0; }
+.top .tourbtn.on { background: #f4b400; border-color: #f4b400; color: #3d2a00; }
+.tour-shade { position: fixed; inset: 0; z-index: 1000; background: transparent; }
+.tour-shade.dim { background: rgba(20, 30, 25, 0.55); }
+.tour-spot { position: fixed; z-index: 1001; border-radius: 12px; box-shadow: 0 0 0 9999px rgba(20, 30, 25, 0.55); outline: 3px solid #f4b400; outline-offset: 0; pointer-events: none; transition: left 0.25s, top 0.25s, width 0.25s, height 0.25s; }
+.tour-tip { position: fixed; z-index: 1002; background: #fffdf8; color: var(--ink); border-radius: 14px; padding: 1rem 1rem 0.8rem; box-shadow: 0 10px 30px rgba(0, 0, 0, 0.3); transition: top 0.25s, left 0.25s; }
+.tour-tip h3 { margin: 0.15rem 0 0.35rem; font-size: 1.1rem; }
+.tour-tip p { margin: 0 0 0.8rem; line-height: 1.45; font-size: 0.95rem; }
+.tour-count { font-size: 0.75rem; color: var(--muted); text-transform: uppercase; letter-spacing: 0.06em; }
+.tour-btns { display: flex; justify-content: space-between; align-items: center; gap: 0.5rem; }
+.tour-btns > div { display: flex; gap: 0.5rem; }
+.tour-btns .btn { padding: 0.5rem 1rem; min-height: 40px; }
+@media (prefers-reduced-motion: reduce) { .tour-spot, .tour-tip { transition: none; } }

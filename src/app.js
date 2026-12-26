@@ -1,3 +1,4 @@
+import { setTour, tourOn, tourAfterRender, stopTour } from "./tour.js";
 import { cltAssess, cltApproved, CLT_SUGGEST_AT } from "./clt.js";
 import { RULES, TRACKS, VOICEMAIL, DISCOVERY, OBJECTIONS, trackKey, fill } from "./scripts.js";
 import { parseCSV, TARGETS, autoMap, buildRows } from "./importer.js";
@@ -20,7 +21,7 @@ function h(tag, attrs = {}, ...kids) {
   return el;
 }
 const $app = () => document.getElementById("app");
-function mount(...nodes) { const a = $app(); a.replaceChildren(...nodes); window.scrollTo(0, 0); }
+function mount(...nodes) { const a = $app(); stopTour(); a.replaceChildren(...nodes); window.scrollTo(0, 0); tourAfterRender(); }
 // Let builders pass null/false for "nothing here" without it showing up as text.
 const _rc = Element.prototype.replaceChildren;
 Element.prototype.replaceChildren = function (...n) { return _rc.apply(this, n.flat(Infinity).filter((x) => x != null && x !== false)); };
@@ -89,6 +90,7 @@ function shell(title, ...content) {
       h("div", { class: "brand" }, h("span", { class: "leaf" }, "❦"), " ", S.company),
       factsPill(),
       h("div", { class: "clock", id: "clock" }, etClock()),
+      h("button", { class: "tourbtn" + (tourOn() ? " on" : ""), id: "tourbtn", type: "button", "aria-label": "Tutorial mode", title: "Tutorial mode", onclick: () => setTour(!tourOn()) }, "?"),
       h("a", { class: "me", href: "#/account", "aria-label": "My account" }, (S.user?.name || "?").trim().charAt(0).toUpperCase())),
     nav(),
     h("main", { class: "main" }, title ? h("h1", {}, title) : null, ...content));
@@ -329,7 +331,7 @@ async function todayView() {
   const items = [];
   if (hot) items.push(todo({ tone: "gold", count: hot, title: hot === 1 ? "Interested owner to call back" : "Interested owners to call back", sub: "Call within one business day", href: "#/leads?f=interested" }));
   // Approving happens in one place, Owners: this just points there.
-  if (st?.waiting) items.push(todo({ tone: "green", count: st.waiting, title: st.waiting === 1 ? "Clean number waiting for your OK" : "Clean numbers waiting for your OK", sub: "Passed every Do Not Call check. Review and approve in Owners.", href: "#/leads?f=waiting" }));
+  if (st?.waiting) items.push(todo({ tone: "green", count: st.waiting, title: st.waiting === 1 ? "Clean number waiting for your OK" : "Clean numbers waiting for your OK", sub: "Passed every Do Not Call check. Review and approve on Leads.", href: "#/leads?f=waiting" }));
   if (findPhones) items.push(todo({ count: findPhones, title: findPhones === 1 ? "Owner needs a phone number" : "Owners need a phone number", sub: st?.configured ? "Run the skip trace" : "Add your Tracerfy key first", href: "#/leads?f=check" }));
   if (pullsLeft) items.push(todo({ count: pullsLeft, title: pullsLeft === 1 ? "County record to pull by hand" : "County records to pull by hand", sub: "This week's to-do from the county scan", href: "#/findleads" }));
   if (pricing?.rates && (!pricing.rates.length || !pricing.settings?.offerPct)) items.push(todo({ count: "$", title: "Set your prices", sub: "So every lead gets a market value and an offer", href: "#/pricing" }));
