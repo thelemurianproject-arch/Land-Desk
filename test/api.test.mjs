@@ -1066,6 +1066,9 @@ test("land facts: Johnston PINs, wrong-parcel guard, and which leads get looked 
   assert.equal(needsFacts({ ...base, "Facts Source": "Auto 2026-12-24: NC OneMap parcels. State map shows 0.62 acres (your list says 48.54)." }, "2026-12-25"), true);
   assert.equal(needsFacts({ ...base, "Facts Source": "Auto 2026-12-24: NC OneMap parcels. State map shows 53.5 acres (your list says 60)." }, "2026-12-25"), false);
   assert.equal(needsFacts({ ...base, Status: "Dead / pass" }), false);
+  const sub = "Auto 2026-12-27: NC OneMap parcels, USGS land cover, Census roads, USA Structures. Substation distance: This operation was aborted.";
+  assert.equal(needsFacts({ ...base, "Facts Source": sub }, "2026-12-27"), false);
+  assert.equal(needsFacts({ ...base, "Facts Source": sub }, "2026-12-28"), true);
 });
 
 import { planMerges } from "../lib/ownermerge.mts";

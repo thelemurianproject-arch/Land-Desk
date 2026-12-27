@@ -50,7 +50,8 @@ export async function factsLand(id: string) {
 // Leads that need a lookup, newest first:
 // - never looked up;
 // - the map servers didn't answer last time (retried right away);
-// - part of the lookup failed (roads, flood map, land cover or creeks): retried once a day;
+// - part of the lookup failed (roads, flood map, land cover, creeks, protected land, buildings, water and sewer
+//   or substation distance): retried once a day;
 // - looked up on or before Dec 24, 2026 with "No road found" (an older version could read a slow road
 //   server as "landlocked"), "Couldn't find" on a Johnston-style parcel number, or an acreage so different
 //   it may have matched the wrong parcel (all fixed since);
@@ -62,7 +63,7 @@ export const needsFacts = (f: Record<string, any>, now = today()) => {
   if (!line) return true;
   const when = (line.match(/^Auto (\d{4}-\d{2}-\d{2})/) || [])[1] || "";
   if (/nothing found[^\n]*(too slow|didn't answer|aborted)|didn't answer/.test(line)) return true;
-  if (when < now && /(Roads|Flood map|Land cover|Creeks and ponds|Protected areas|Buildings|Water and sewer): /.test(line)) return true;
+  if (when < now && /(Roads|Flood map|Land cover|Creeks and ponds|Protected areas|Buildings|Water and sewer|Substation distance): /.test(line)) return true;
   if (when <= "2026-12-24" && /No road found/.test(line)) return true;
   const gap = line.match(/State map shows ([\d.]+) acres \(your list says ([\d.]+)\)/);
   if (when <= "2026-12-24" && gap && (Number(gap[1]) / Number(gap[2]) < 0.5 || Number(gap[1]) / Number(gap[2]) > 2)) return true; // possibly the wrong parcel
