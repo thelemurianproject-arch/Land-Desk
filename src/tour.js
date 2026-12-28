@@ -24,7 +24,7 @@ const STEPS = {
   ],
   lead: [
     { sel: ".leadhead", title: "The property", text: "Acres, county and where this lead is in your pipeline. The pin line is the land's own street address, when the county has one. It's not the owner's mailing address." },
-    { sel: ".gmrow", title: "Google Maps", text: "Opens Google Maps with a pin on this land. Switch to satellite there to see trees, buildings and roads." },
+    { sel: ".gmrow", title: "Maps and records", text: "Google Maps drops a pin on this land; switch to satellite there. The record button opens the county's page for this parcel. In NC counties it copies the parcel number first: paste it into their search." },
     { sel: ".ownerbox", title: "The owner", text: "Who owns it, their phone and whether they're cleared to call. The button at the bottom is the one next step for this lead." },
     { sel: ".notecard", title: "Notes", text: "Where this lead came from and anything worth knowing." },
     { sel: ".cltcard", title: "Land trust check", text: "What public maps say about this land for the land trust. Visit it, then tap Approve for CLT to turn its tag emerald." },

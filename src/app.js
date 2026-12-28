@@ -710,6 +710,23 @@ function landAddress(f) {
   const exact = /^\d+[A-Za-z]?\s+\S/.test(street);
   return { text: [tc(street), city && tc(city)].filter(Boolean).join(", "), exact };
 }
+// The county's own record for this parcel. Pasco and Polk open the parcel's page directly;
+// the NC counties have no direct link, so the parcel number is copied and their search opens.
+function countyRecord(f) {
+  const co = String(f.County || "").toLowerCase().replace(/\s+county$/, "").trim(), st = String(f.State || "").toUpperCase();
+  const apn = String(f["APN / Parcel ID"] || "").trim();
+  if (!apn) return null;
+  if (co === "pasco" && st === "FL") {
+    const p = apn.split(/[^0-9A-Za-z]+/).filter(Boolean);
+    if (p.length === 6) return { label: "Property appraiser record", url: `https://search.pascopa.com/parcel.aspx?sec=${p[0]}&twn=${p[1]}&rng=${p[2]}&sbb=${p[3]}&blk=${p[4]}&lot=${p[5]}` };
+  }
+  if (co === "polk" && st === "FL") {
+    const d = apn.replace(/[^0-9]/g, "");
+    if (d.length >= 15) return { label: "Property appraiser record", url: `https://www.polkflpa.gov/CamaDisplay.aspx?OutputMode=Display&SearchType=RealEstate&ParcelID=${d}` };
+  }
+  const search = { "johnston|NC": ["Johnston County tax card search", "https://johnstonnc.gov/taxcards"], "harnett|NC": ["Harnett County GIS (tax cards)", "https://gis.harnett.org/gisviewer/"], "franklin|NC": ["Franklin County GIS", "http://maps2.roktech.net/Franklin_GM4/"] }[`${co}|${st}`];
+  return search ? { label: "County tax record", url: search[1], copy: apn, where: search[0] } : null;
+}
 function googleMapsUrl(f) {
   if (f.Latitude && f.Longitude) return `https://www.google.com/maps/search/?api=1&query=${f.Latitude},${f.Longitude}`;
   const la = landAddress(f);
@@ -762,7 +779,14 @@ async function leadView(id) {
       h("h1", {}, f.Acres ? `${fmtNum(f.Acres, f.Acres < 10 ? 2 : 0)} acres` : (f["Parcel Label"] || "Lead")),
       h("p", {}, place || "Location unknown", " ", h("span", { class: `badge ${tone}` }, badge)),
       (() => { const la = landAddress(f); return h("p", { class: "landaddr" }, la ? ["📍 ", la.exact ? la.text : `On ${la.text}`, la.exact ? null : h("span", { class: "muted small" }, " (no house number)")] : h("span", { class: "muted small" }, "No street address on record for the land")); })(),
-      googleMapsUrl(f) ? h("div", { class: "gmrow" }, h("a", { class: "btn", href: googleMapsUrl(f), target: "_blank", rel: "noopener" }, "📍 Open in Google Maps")) : null),
+      (() => {
+        const g = googleMapsUrl(f), rec = countyRecord(f);
+        if (!g && !rec) return null;
+        const recBtn = !rec ? null : rec.copy
+          ? h("button", { class: "btn", type: "button", onclick: async () => { try { await navigator.clipboard.writeText(rec.copy); toast(`Parcel number copied. Paste it into the search on ${rec.where}.`); } catch {} window.open(rec.url, "_blank", "noopener"); } }, "📄 County tax record")
+          : h("a", { class: "btn", href: rec.url, target: "_blank", rel: "noopener" }, "📄 Property appraiser record");
+        return h("div", { class: "gmrow" }, g ? h("a", { class: "btn", href: g, target: "_blank", rel: "noopener" }, "📍 Google Maps") : null, recBtn);
+      })()),
     h("div", { class: "card ownerbox" },
       h("div", { class: "obname" }, owner ? h("a", { href: `#/owner/${owner.id}` }, niceName(o["Owner Name"]) || "Owner") : "Owner unknown",
         owner && arr(o.Parcels).length > 1 ? h("span", { class: "muted small" }, ` · owns ${arr(o.Parcels).length} tracts`) : null),
