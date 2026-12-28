@@ -523,3 +523,6 @@ details.login > summary .lc3 { font-weight: 400; }
 .ownernudge .onrow { display: flex; align-items: center; justify-content: space-between; gap: 0.75rem; }
 .ownernudge .onrow span { font-size: 0.95rem; }
 .ownernudge .btn { flex: none; padding: 0.45rem 0.9rem; min-height: 38px; }
+.leadhead .landaddr { margin-top: 0.25rem; font-size: 0.95rem; overflow-wrap: anywhere; }
+.gmrow { margin-top: 0.6rem; }
+.gmrow .btn { padding: 0.45rem 0.9rem; min-height: 40px; }

@@ -23,7 +23,8 @@ const STEPS = {
     { sel: ".leadcard", title: "A lead", text: "One property: acres, county, owner and why it's a lead. The right-hand tag is its stage. 🌲 emerald = CLT approved, 🌲 amber = CLT suggested, 🏠 red = a building on the map. Tap to open it." },
   ],
   lead: [
-    { sel: ".leadhead", title: "The property", text: "Acres, county and where this lead is in your pipeline." },
+    { sel: ".leadhead", title: "The property", text: "Acres, county and where this lead is in your pipeline. The pin line is the land's own street address, when the county has one. It's not the owner's mailing address." },
+    { sel: ".gmrow", title: "Google Maps", text: "Opens Google Maps with a pin on this land. Switch to satellite there to see trees, buildings and roads." },
     { sel: ".ownerbox", title: "The owner", text: "Who owns it, their phone and whether they're cleared to call. The button at the bottom is the one next step for this lead." },
     { sel: ".notecard", title: "Notes", text: "Where this lead came from and anything worth knowing." },
     { sel: ".cltcard", title: "Land trust check", text: "What public maps say about this land for the land trust. Visit it, then tap Approve for CLT to turn its tag emerald." },

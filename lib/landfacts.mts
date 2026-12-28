@@ -139,7 +139,7 @@ export async function findParcel(p: Record<string, any>): Promise<{ rings: Ring[
     const tokens = raw.split(/[^0-9A-Za-z]+/).filter(Boolean);
     const match = isPin ? `parno IN (${list})` : `altparno LIKE ${sq(tokens.join("%") + "%")}`;
     const where = `${county ? `cntyname=${sq(title)} AND ` : ""}${match}`;
-    const j = await getJSON(`${SOURCES.ncParcels}?${qs({ where, outFields: "parno,altparno,gisacres,improvval,struct,parusedesc,ownname,ownname2,mailadd,mcity,mstate,mzip,saledatetx", returnGeometry: true, outSR: 4326, resultRecordCount: 10, f: "geojson" })}`, {}, 8500);
+    const j = await getJSON(`${SOURCES.ncParcels}?${qs({ where, outFields: "parno,altparno,gisacres,improvval,struct,parusedesc,ownname,ownname2,mailadd,mcity,mstate,mzip,siteadd,scity,saledatetx", returnGeometry: true, outSR: 4326, resultRecordCount: 10, f: "geojson" })}`, {}, 8500);
     const feats = j?.features || []; if (!feats.length) return null;
     const want = Number(p.Acres) || 0;
     // Split tracts share a number ("130529 0035", "130529 0035 02"...): the exact number wins, then the closest acreage.
@@ -156,7 +156,7 @@ export async function findParcel(p: Record<string, any>): Promise<{ rings: Ring[
   }
   if (st === "FL" && swfLayer(county)) {
     const where = `PARNO IN (${apns.map((a) => sq(a.replace(/[^0-9A-Za-z]/g, ""))).filter((v, i, x) => x.indexOf(v) === i).join(",")}) OR WPARNO IN (${list})`;
-    const j = await getJSON(`${SWF_PARCELS}/${swfLayer(county)}/query?${qs({ where, outFields: "PARNO,WPARNO,OWNNAME,MAILADD,MCITY,MSTATE,MZIP,AREANO,DORUSECODE,PARUSEDESC,SALE1_YEAR,NO_BULDNG", returnGeometry: true, outSR: 4326, resultRecordCount: 5, f: "geojson" })}`, {}, 8500);
+    const j = await getJSON(`${SWF_PARCELS}/${swfLayer(county)}/query?${qs({ where, outFields: "PARNO,WPARNO,OWNNAME,MAILADD,MCITY,MSTATE,MZIP,SITEADD,SCITY,AREANO,DORUSECODE,PARUSEDESC,SALE1_YEAR,NO_BULDNG", returnGeometry: true, outSR: 4326, resultRecordCount: 5, f: "geojson" })}`, {}, 8500);
     const f = j?.features?.[0]; if (!f) return null;
     const pr = flToCommon(f.properties || {});
     return { rings: ringsFromGeoJSON(f.geometry), acres: Number(pr.gisacres) || undefined, source: "Florida property appraiser parcels", building: pr.improvval > 0, use: String(pr.parusedesc || "").replace(/\s+/g, " ").trim(), owner: pr };
@@ -371,6 +371,10 @@ export async function parcelStep(p: Record<string, any>): Promise<ParcelResult> 
     const add = o.signals.filter((s) => !had.includes(s));
     if (add.length) fields["Lead Signals"] = [...had, ...add];
     if (o.outOfState && o.mailing) notes.push(`Owner mails from out of state (${o.mailing}).`);
+    // The land's own street address, when the county has one (much raw land has none). Never overwrites yours.
+    const cl = (v: unknown) => String(v ?? "").replace(/\s+/g, " ").trim();
+    const site = cl(parcel.owner.siteadd);
+    if (site && !/^0+(\s|$)/.test(site) && !/\bACS?\b|\bACRES?\b/i.test(site) && !String(p["Location / Address"] || "").trim()) fields["Location / Address"] = [site, cl(parcel.owner.scity)].filter(Boolean).join(", ");
   }
   if (parcel.building) notes.push(`County records show a building on this parcel${parcel.use ? ` (${parcel.use.toLowerCase()})` : ""}: check that it's vacant land.`);
   return { fields, shape: { rings, source: parcel.source, notes }, notes };

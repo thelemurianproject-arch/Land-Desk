@@ -626,6 +626,7 @@ function landCard(id, f) {
     catch (x) { toast(x.message, "bad"); b.disabled = false; b.textContent = "Look up from maps"; }
   } }, auto ? "Look up again" : "Look up from maps");
   const mapLink = h("a", { class: "btn", href: `#/map/${id}` }, "See it on GIS map");
+
   const best = fits[0];
   return h("div", { class: "card buyercard" },
     h("h3", {}, "Who pays most"),
@@ -692,6 +693,31 @@ function foldSection(id, title, summary, fields, values, open) {
     h("button", { class: "btn primary", type: "submit" }, "Save"), err);
   return h("details", { class: "fold", open: open ? true : null }, h("summary", {}, h("b", {}, title), h("span", {}, summary || "Add")), form);
 }
+// Google Maps for the land: a pin on the parcel's center when it's been found on the state map,
+// otherwise a search for the land's street address. The owner's mailing address is never used here.
+// The land's street address from county records, tidied. County records often hold "0" or an acreage
+// description ("60.00 ACS, Cotton") instead of an address: those return null.
+// exact: true when there's a house number; false for a road name only.
+function landAddress(f) {
+  const raw = String(f["Location / Address"] || "").replace(/\s+/g, " ").trim();
+  if (!raw) return null;
+  let [street, ...rest] = raw.split(",").map((x) => x.trim());
+  let city = rest.filter(Boolean).join(", ");
+  street = street.replace(/^0+\s+/, "").replace(/^0+$/, "");
+  if (!street || /\bACS?\b|\bACRES?\b|\bAC\./i.test(street)) return null;
+  if (city && street.toUpperCase().endsWith(" " + city.toUpperCase())) street = street.slice(0, -city.length).trim(); // "475 MAYNARD LAKE RD ERWIN, ERWIN"
+  const tc = (x) => x.toLowerCase().replace(/\b([a-z])/g, (m) => m.toUpperCase()).replace(/\b(Nc|Fl|Us|Sr|Cr|Hwy)\b/g, (m) => m.toUpperCase());
+  const exact = /^\d+[A-Za-z]?\s+\S/.test(street);
+  return { text: [tc(street), city && tc(city)].filter(Boolean).join(", "), exact };
+}
+function googleMapsUrl(f) {
+  if (f.Latitude && f.Longitude) return `https://www.google.com/maps/search/?api=1&query=${f.Latitude},${f.Longitude}`;
+  const la = landAddress(f);
+  if (!la) return null;
+  const a = la.text;
+  const tail = /,\s*(NC|FL|North Carolina|Florida)\b/i.test(a) ? "" : [f.County ? `${f.County} County` : "", f.State].filter(Boolean).join(", ");
+  return `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent([a, tail].filter(Boolean).join(", "))}`;
+}
 async function leadView(id) {
   mount(shell("", loading()));
   let data; try { data = await api(`parcels/${id}`); } catch (e) { return mount(shell("Lead", errorBox(e))); }
@@ -734,7 +760,9 @@ async function leadView(id) {
     h("a", { class: "back", href: "#/leads" }, "‹ Leads"),
     h("div", { class: "leadhead" },
       h("h1", {}, f.Acres ? `${fmtNum(f.Acres, f.Acres < 10 ? 2 : 0)} acres` : (f["Parcel Label"] || "Lead")),
-      h("p", {}, place || "Location unknown", " ", h("span", { class: `badge ${tone}` }, badge))),
+      h("p", {}, place || "Location unknown", " ", h("span", { class: `badge ${tone}` }, badge)),
+      (() => { const la = landAddress(f); return h("p", { class: "landaddr" }, la ? ["📍 ", la.exact ? la.text : `On ${la.text}`, la.exact ? null : h("span", { class: "muted small" }, " (no house number)")] : h("span", { class: "muted small" }, "No street address on record for the land")); })(),
+      googleMapsUrl(f) ? h("div", { class: "gmrow" }, h("a", { class: "btn", href: googleMapsUrl(f), target: "_blank", rel: "noopener" }, "📍 Open in Google Maps")) : null),
     h("div", { class: "card ownerbox" },
       h("div", { class: "obname" }, owner ? h("a", { href: `#/owner/${owner.id}` }, niceName(o["Owner Name"]) || "Owner") : "Owner unknown",
         owner && arr(o.Parcels).length > 1 ? h("span", { class: "muted small" }, ` · owns ${arr(o.Parcels).length} tracts`) : null),
