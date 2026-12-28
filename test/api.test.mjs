@@ -701,7 +701,7 @@ test("Tracerfy out of credits gives a clear message and changes nothing", async 
   try {
     const r = await call("skiptrace", { method: "POST", body: { parcelIds: ["recAAAAAAAAAAAAAA"] } });
     assert.equal(r.status, 402);
-    assert.match((await r.json()).error, /out of credits/);
+    assert.match((await r.json()).error, /enough credits/);
     assert.equal(db.tblG2XwXNuby6fU8W.recO1AAAAAAAAAAAA["Skip Trace Status"], undefined);
   } finally { globalThis.fetch = realFetch; }
 });

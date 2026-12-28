@@ -28,7 +28,7 @@ async function tf(path: string, payload: unknown): Promise<any> {
     if (!res.ok) {
       const msg = body?.error || body?.detail || res.statusText;
       if (res.status === 401) throw new SkipApiError(502, "Tracerfy rejected the API key. Check TRACERFY_API_KEY in Netlify.");
-      if (res.status === 402) throw new SkipApiError(402, "Your Tracerfy account is out of credits. Add credits in Tracerfy.");
+      if (res.status === 402) throw new SkipApiError(402, `Tracerfy says there aren't enough credits${msg && msg !== res.statusText ? ` ("${String(msg).slice(0, 160)}")` : ""}. Check the balance on the same Tracerfy account as the API key.`);
       throw new SkipApiError(502, `Tracerfy error ${res.status}: ${msg}`);
     }
     return body;
