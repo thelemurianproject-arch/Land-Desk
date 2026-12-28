@@ -526,3 +526,11 @@ details.login > summary .lc3 { font-weight: 400; }
 .leadhead .landaddr { margin-top: 0.25rem; font-size: 0.95rem; overflow-wrap: anywhere; }
 .gmrow { margin-top: 0.6rem; display: flex; flex-wrap: wrap; gap: 0.5rem; }
 .gmrow .btn { padding: 0.45rem 0.9rem; min-height: 40px; }
+
+/* ---------- Fieldwork ---------- */
+.foldbody.fw p { margin: 0 0 0.4rem; font-size: 1.08rem; line-height: 1.55; }
+.seg.three { grid-template-columns: auto auto auto; }
+.seg.three button { white-space: nowrap; padding: 0.55rem 0.4rem; }
+.pastebox h3 { margin-top: 0; }
+.fwlinks { margin: 0 0 0.9rem; }
+.fwlinks:empty { display: none; }

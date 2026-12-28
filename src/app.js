@@ -1,6 +1,8 @@
 import { setTour, tourOn, tourAfterRender, stopTour } from "./tour.js";
 import { cltAssess, cltApproved, CLT_SUGGEST_AT } from "./clt.js";
 import { RULES, TRACKS, VOICEMAIL, DISCOVERY, OBJECTIONS, trackKey, fill } from "./scripts.js";
+import { FW_OPENER, fwMain, fwOther, season } from "./fieldwork.js";
+import { FW_STATUSES, parseProfile, formatPhone } from "./fwleads.js";
 import { parseCSV, TARGETS, autoMap, buildRows } from "./importer.js";
 
 // ---------- tiny DOM helpers (all text goes through textContent: no HTML injection)
@@ -69,9 +71,9 @@ function errorBox(err) {
 const loading = () => h("div", { class: "loading" }, "Loading…");
 
 // ---------- layout
-// Four tabs for managers, two for callers. Everything else lives under More.
+// Five tabs for managers, two for callers. Everything else lives under More.
 const TABS = {
-  manager: [["#/today", "Today", "☀"], ["#/leads", "Leads", "▦"], ["#/queue", "Calls", "☎"], ["#/more", "More", "☰"]],
+  manager: [["#/today", "Today", "☀"], ["#/leads", "Leads", "▦"], ["#/queue", "Calls", "☎"], ["#/fieldwork", "Fieldwork", "⚒"], ["#/more", "More", "☰"]],
   caller: [["#/queue", "Calls", "☎"], ["#/scripts", "Script", "✎"]],
 };
 const MORE_PATHS = ["more", "findleads", "owners", "owner", "buyer", "pricing", "buyers", "outreach", "sources", "users", "account", "numbers", "import", "skiptrace", "hot", "new", "scripts"];
@@ -262,6 +264,131 @@ function scriptsView() {
       h("details", { class: "fold" }, h("summary", {}, h("b", {}, "If they ask…"), h("span", {}, `${OBJECTIONS.length}`)), h("div", { class: "foldbody" }, h("dl", {}, OBJECTIONS.map(([qq, a]) => [h("dt", {}, qq), h("dd", {}, fill(a, ctx))]))))),
     h("h2", { class: "section" }, "Rules you never break"),
     h("div", { class: "card rules" }, h("ol", {}, RULES.map((r) => h("li", {}, r))))));
+}
+
+// ---------- Fieldwork: Yahseh's own call script and leads, kept apart from the land side
+let fwPick = "main";
+let fwCache = null;
+const FW_TABS = [["main", "Script"], ["other", "Other responses"], ["leads", "Leads"]];
+const FW_TONE = { New: "gold", Called: "blue", "Card sent": "blue", "Follow up": "gold", "Got a job": "green", "Not interested": "grey", "Do not call": "red" };
+const fwOff = (st) => st === "Not interested" || st === "Do not call";
+function fieldworkView() {
+  const s = season();
+  const lines = (ls) => ls.map(([label, words]) => [label ? h("div", { class: "saylabel" }, label) : null, h("p", {}, words)]);
+  const folds = (list) => h("div", { class: "folds" }, list.map(([they, ls]) =>
+    h("details", { class: "fold" }, h("summary", {}, h("b", {}, they)), h("div", { class: "foldbody fw" }, lines(ls)))));
+  const body = h("div");
+  const seg = h("div", { class: "seg three" });
+  const draw = () => {
+    seg.replaceChildren(...FW_TABS.map(([k, label]) =>
+      h("button", { type: "button", class: fwPick === k ? "on" : "", "aria-pressed": String(fwPick === k), onclick: () => { fwPick = k; draw(); } }, label)));
+    if (fwPick === "leads") return fwLeadList(body);
+    body.replaceChildren(...(fwPick === "main"
+      ? [h("div", { class: "card say" }, h("div", { class: "saylabel" }, "Opener"), h("p", { class: "opener" }, FW_OPENER)),
+         h("h2", { class: "section" }, "If they say…"), folds(fwMain(s))]
+      : fwOther(s).flatMap(([title, list]) => [h("h2", { class: "section" }, title), folds(list)])));
+  };
+  draw();
+  mount(shell("", h("div", { class: "pagehead" }, h("h1", {}, "Fieldwork"), h("a", { class: "btn primary round", href: "#/fieldwork/new" }, "+ Add lead")), seg, body));
+}
+async function fwLeadList(body) {
+  body.replaceChildren(loading());
+  try { fwCache = (await api("fwleads")).records; } catch (e) { if (fwPick === "leads") body.replaceChildren(errorBox(e)); return; }
+  if (fwPick !== "leads") return;
+  const today = new Date().toLocaleDateString("en-CA", { timeZone: "America/New_York" });
+  const due = (f) => !fwOff(f.Status) && f["Follow-up"] && f["Follow-up"] <= today;
+  const rank = (f) => (due(f) ? 0 : fwOff(f.Status) ? 3 : f.Status === "New" || !f.Status ? 1 : 2);
+  const recs = [...fwCache].sort((a, b) => rank(a.fields) - rank(b.fields) || String(a.fields.Business).localeCompare(String(b.fields.Business)));
+  body.replaceChildren(recs.length ? h("div", { class: "leadlist" }, recs.map((r) => { const f = r.fields; const st = f.Status || "New"; return h("a", { class: "leadcard", href: `#/fieldwork/${r.id}` },
+    h("div", { class: "lc1" }, h("b", {}, f.Business || "No name"), h("span", { class: `badge ${due(f) ? "gold" : FW_TONE[st] || "grey"}` }, due(f) ? "Follow up now" : st)),
+    h("div", { class: "lc2" }, [f["Property Manager"], f.Phone].filter(Boolean).join(" · ") || "No phone yet"),
+    h("div", { class: "lc3" }, f.Address || " ")); }))
+    : h("div", { class: "card empty" }, h("p", {}, "No Fieldwork leads yet. Copy a Google profile and paste it in."), h("a", { class: "btn primary", href: "#/fieldwork/new" }, "+ Add your first lead")));
+}
+const FW_FORM = [["Business", "text"], ["Property Manager", "text"], ["Phone", "tel"], ["Address", "text"], ["Website", "url"], ["Status", "select"], ["Follow-up", "date"], ["Notes", "textarea"]];
+function fwForm(f) { return FW_FORM.map(([n, t]) => h("label", { class: t === "textarea" ? "wide" : "" }, h("span", {}, n), input(n, t, f[n] ?? "", n === "Status" ? FW_STATUSES : null))); }
+const fwBack = () => h("a", { class: "back", href: "#/fieldwork", onclick: () => { fwPick = "leads"; } }, "‹ Fieldwork leads");
+
+function fwNewView() {
+  let extra = {}, run = 0, links = [];
+  const say = h("p", { class: "muted", role: "status" }), err = h("div", { class: "form-error" });
+  const box = h("textarea", { rows: 5, "aria-label": "Paste the Google profile", placeholder: "Paste the Google profile or its share link here" });
+  const form = h("form", { class: "card" });
+  const el = (n) => form.querySelector(`[name="${CSS.escape(n)}"]`);
+  // Fill only what's empty or what we filled ourselves, so nothing you typed is ever replaced.
+  const auto = {};
+  const put = (got) => { for (const [k, v] of Object.entries(got || {})) { const e = el(k); if (!v) continue; if (!e) { extra[k] = v; continue; } if (!e.value || e.value === auto[k]) { e.value = v; auto[k] = v; } } };
+  const report = (note) => {
+    const miss = ["Business", "Property Manager", "Phone", "Address", "Website"].filter((n) => !el(n).value);
+    say.textContent = [note, miss.length ? `Still missing: ${miss.map((m) => m.toLowerCase()).join(", ")}.` : "Got everything. Check it, then save."].filter(Boolean).join(" ");
+  };
+  const read = async () => {
+    const text = box.value.trim(); if (!text) return (say.textContent = "Paste a Google profile first.");
+    const mine = ++run;
+    for (const k of Object.keys(auto)) { if (el(k).value === auto[k]) el(k).value = ""; delete auto[k]; }
+    extra = {};
+    put(parseProfile(text, links));
+    const link = extra["Google Link"];
+    if (link && !el("Business").value) {
+      say.textContent = "Opening the link…";
+      const r = await api("fwleads/lookup", { method: "POST", body: { link } }).catch(() => null);
+      if (mine !== run) return; put(r?.link);
+    }
+    let note = "";
+    const site = el("Website").value;
+    if (site && (!el("Property Manager").value || !el("Phone").value || !el("Address").value)) {
+      say.textContent = "Checking their website for a manager's name…";
+      const r = await api("fwleads/lookup", { method: "POST", body: { website: site } }).catch(() => null);
+      if (mine !== run) return; put(r?.site);
+      if (r?.site?.["Property Manager"]) note = `Found ${r.site["Property Manager"]} on their website. Double-check the name.`;
+    } else if (link && !el("Phone").value) note = "A link only gives the name, sometimes the address. Copy the text of the profile to get the rest.";
+    report(note);
+  };
+  box.addEventListener("paste", (e) => {
+    const html = e.clipboardData?.getData("text/html") || "";
+    links = html ? [...new DOMParser().parseFromString(html, "text/html").querySelectorAll("a[href]")].map((a) => ({ href: a.getAttribute("href"), text: `${a.textContent} ${a.getAttribute("aria-label") || ""} ${a.getAttribute("data-tooltip") || ""}` })) : [];
+    setTimeout(read, 0);
+  });
+  form.append(h("div", { class: "formgrid" }, fwForm({ Status: "New" })), h("button", { class: "btn primary wide", type: "submit" }, "Save lead"), err);
+  form.addEventListener("submit", async (e) => {
+    e.preventDefault(); err.textContent = "";
+    const f = { ...extra, ...readForm(form, FW_FORM) };
+    if (!f.Business) return (err.textContent = "Add the business name.");
+    if (f.Phone) f.Phone = formatPhone(f.Phone) || f.Phone;
+    const btn = form.querySelector("button[type=submit]"); btn.disabled = true;
+    try { await api("fwleads", { method: "POST", body: Object.fromEntries(Object.entries(f).filter(([, v]) => v)) }); toast("Lead saved."); fwPick = "leads"; location.hash = "#/fieldwork"; }
+    catch (x) { err.textContent = x.message; btn.disabled = false; }
+  });
+  mount(shell("", fwBack(), h("div", { class: "pagehead" }, h("h1", {}, "Add a lead")),
+    h("div", { class: "card pastebox" }, h("h3", {}, "Paste the Google profile"),
+      h("p", { class: "muted" }, "On Google, select the business's details, from its name down to its phone number. Copy, then paste here."),
+      box, h("button", { class: "btn wide", type: "button", onclick: read }, "Fill in the details"), say),
+    form));
+}
+
+async function fwLeadView(id) {
+  let r = fwCache?.find((x) => x.id === id);
+  if (!r) {
+    mount(shell("", loading()));
+    try { fwCache = (await api("fwleads")).records; } catch (e) { return mount(shell("", fwBack(), errorBox(e))); }
+    if (!(r = fwCache.find((x) => x.id === id))) return mount(shell("", fwBack(), h("div", { class: "card empty" }, "That lead isn't here anymore.")));
+  }
+  const f = r.fields, err = h("div", { class: "form-error" });
+  const name = String(f["Property Manager"] || "").split(" ")[0];
+  const form = h("form", { class: "card", onsubmit: async (e) => {
+    e.preventDefault(); err.textContent = "";
+    try { const d = await api(`fwleads/${id}`, { method: "PATCH", body: readForm(form, FW_FORM) }); fwCache = fwCache.map((x) => (x.id === id ? d.record : x)); toast("Saved."); fwLeadView(id); }
+    catch (x) { err.textContent = x.message; }
+  } }, h("div", { class: "formgrid" }, fwForm(f)), h("button", { class: "btn primary wide", type: "submit" }, "Save"), err);
+  const site = /^https?:\/\//i.test(f.Website || "") ? f.Website : "";
+  mount(shell("", fwBack(), h("div", { class: "pagehead" }, h("h1", {}, f.Business || "Lead")),
+    f.Status === "Do not call" ? h("div", { class: "card warn" }, "They asked you not to call.")
+      : f.Phone ? h("a", { class: "btn call", href: `tel:${String(f.Phone).replace(/[^\d+]/g, "")}` }, `Call ${f.Phone}`) : null,
+    h("div", { class: "row2 fwlinks" },
+      site ? h("a", { class: "btn", href: site, target: "_blank", rel: "noopener noreferrer" }, "Website") : null,
+      f.Address ? h("a", { class: "btn", href: `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(`${f.Business || ""} ${f.Address}`)}`, target: "_blank", rel: "noopener noreferrer" }, "Map") : null),
+    f.Status === "Do not call" ? null : h("div", { class: "card say" }, h("div", { class: "saylabel" }, "Opener"), h("p", { class: "opener" }, name ? FW_OPENER.replace("[Name]", name) : FW_OPENER)),
+    form));
 }
 
 // ---------- MANAGER
@@ -1948,6 +2075,7 @@ async function route() {
     case "pricing": return manager ? pricingView() : queueView();
     case "findleads": return manager ? sourcesView() : queueView();
     case "map": return manager && id ? mapView(id) : queueView();
+    case "fieldwork": return !manager ? queueView() : id === "new" ? fwNewView() : id ? fwLeadView(id) : fieldworkView();
     case "more": return manager ? moreView() : queueView();
     case "leads": return manager ? leadsView() : queueView();
     case "lead": return manager && id ? leadView(id) : queueView();

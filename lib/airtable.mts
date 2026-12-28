@@ -14,6 +14,7 @@ export const T = {
   team: "tblxMlUGPvbiKhDNw",
   rates: "tblwJnKjqJ3CaD4x9",
   settings: "tbl1HQtDkJiLXLLzW",
+  fieldwork: "tbl1hJPqv7vAAo0mD",
 } as const;
 
 export class ConfigError extends Error {}

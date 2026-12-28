@@ -20,6 +20,7 @@ import {
   OutreachError, mailConfigured, mailMonthlyLimit, textingEnabled, textingConfigured, textHoursOK,
   textDue, textBody, sendText, toE164, todayET as todayET2, ACTIVE_STAGES, callHoursOK } from "../../lib/outreach.mts";
 import { runMail, findDueMail, mailMonthUsed } from "../../lib/mailrun.mts";
+import { FW_FIELDS, readLink, readWebsite, leadKey } from "../../lib/fieldwork.mts";
 import { cleanRow, dupKey, type CleanRow } from "../../lib/importlead.mts";
 import {
   CALLER_READ, PARCEL_EDITABLE, OWNER_EDITABLE, BUYER_EDITABLE,
@@ -615,6 +616,34 @@ export default async (req: Request, context: Context) => {
       const county = String(input.county || "");
       if (!SCAN_COUNTIES.some((c) => c.county === county)) throw new HttpError(400, "Pick a county");
       return json(await runStateScan(county, input.batch != null ? Number(input.batch) : undefined));
+    }
+
+    // ===== Fieldwork leads: Yahseh's cleanup customers, separate from land leads (manager only) =====
+    if (resource === "fwleads") {
+      if (!id && method === "GET") return json({ records: await list(T.fieldwork, { sort: [{ field: "Business" }] }) });
+      if (id === "lookup" && method === "POST") {
+        const b = await body(req);
+        const [link, site] = await Promise.all([b.link ? readLink(String(b.link)) : {}, b.website ? readWebsite(String(b.website)) : {}]);
+        return json({ link, site });
+      }
+      const fwInput = async () => {
+        const f = pick(await body(req), FW_FIELDS);
+        for (const k of ["Website", "Google Link"]) if (f[k] && !/^https?:\/\//i.test(String(f[k]))) throw new HttpError(400, `${k} should start with https://`);
+        return f;
+      };
+      if (!id && method === "POST") {
+        const f = await fwInput();
+        if (!String(f.Business || "").trim()) throw new HttpError(400, "Add the business name");
+        const k = leadKey(f);
+        const dup = (await list(T.fieldwork, { fields: ["Business", "Address", "Phone"] })).find((r) => { const o = leadKey(r.fields); return (k.phone && o.phone === k.phone) || o.place === k.place; });
+        if (dup) throw new HttpError(409, `You already have this one: ${dup.fields.Business}`);
+        return json({ record: await create(T.fieldwork, { Status: "New", ...f }) });
+      }
+      if (/^rec[A-Za-z0-9]{14}$/.test(id || "") && method === "PATCH") {
+        const f = await fwInput();
+        if ("Business" in f && !String(f.Business || "").trim()) throw new HttpError(400, "Add the business name");
+        return json({ record: await update(T.fieldwork, id, f) });
+      }
     }
 
     if (resource === "buyers" && !id && method === "GET") {

@@ -8,7 +8,7 @@ const STEPS = {
     { sel: ".todos", title: "Do next", text: "Your to-do list. Tap a card to go straight to that work. When this list is empty, you're caught up." },
     { sel: ".stats", title: "Your pipeline", text: "Total leads, how many are ready for callers, and total acres. Tap a number to see those leads." },
     { sel: ".factspill", title: "Background lookups", text: "When this shows, land facts are being looked up from public maps. Keep working; it fills in on its own." },
-    { sel: ".tabbar", title: "The tabs", text: "Today, Leads (every property), Calls (the calling screen) and More (buyers, pricing, mail, numbers and your team)." },
+    { sel: ".tabbar", title: "The tabs", text: "Today, Leads (every property), Calls (the calling screen), Fieldwork (your cleanup script and leads) and More (buyers, pricing, mail, numbers and your team)." },
     { sel: ".top .me", title: "Your account", text: "Your login and the Log out button." },
     { sel: "#tourbtn", title: "Tutorial mode", text: "Tutorial mode is on, so every page you open will walk you through itself once. Tap here any time to turn it off or on." },
   ],
@@ -89,6 +89,12 @@ const STEPS = {
     { sel: ".card.say", title: "Opening lines", text: "What to say first, and how to answer." },
     { sel: ".folds", title: "More help", text: "Voicemail, questions to ask, and answers to common questions." },
     { sel: ".rules", title: "Rules you never break", text: "Calling hours, Do Not Call requests, honesty. Every caller follows these." },
+  ],
+  fieldwork: [
+    { sel: ".pagehead .btn", title: "Add a lead", text: "Paste a Google profile and the app fills in the name, address, phone and website." },
+    { sel: ".seg", title: "Three parts", text: "Script has the answers you'll hear most. Other responses has everything else, plus voicemail and follow-ups. Leads is who you're calling." },
+    { sel: ".card.say", title: "Opener", text: "Say this first, then stop and let them answer." },
+    { sel: ".folds", title: "What they say", text: "Tap what they said to see what to say back." },
   ],
   account: [
     { sel: ".main .card", title: "Your login", text: "Your name and role. Keep your access code private." },

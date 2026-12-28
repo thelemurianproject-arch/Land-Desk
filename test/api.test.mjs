@@ -1185,3 +1185,83 @@ test("Florida water and sewer: judged by neighbors within 400 m; buildings hold 
   assert.equal(cltAssess({ ...good, "Buildings on Map": 2 }).suggested, false);
   assert.equal(cltAssess({ ...good, "Buildings on Map": 2 }).buildings, 2);
 });
+
+// ---- Fieldwork leads
+const { parseProfile, findManager, readGoogleUrl } = await import("../src/fwleads.js");
+const MAPS_COPY = `\uE8B6
+Saved
+Recents
+Sample Oaks Apartments
+3.4
+(22)
+Apartment complex·
+Overview
+Reviews
+About
+Directions
+Save
+Share
+100 N Sample Ave, Tampa, FL 33604, United States
+Closes soon · 5:30 PM · Opens 9:30 AM Tue
+See more hours
+portal.com
+sampleoaks.portal.com
++1 813-555-0171
+2GH9+G2 Tampa, Florida, USA
+From the owner
+Tour today
+Reviews
+Pat Reviewer
+Please call Lee Wrong, Property Manager, at 813-555-0199`;
+
+test("Fieldwork: a copied Maps profile gives name, address, website and phone, and ignores booking links and reviews", () => {
+  assert.deepEqual(parseProfile(MAPS_COPY), { Address: "100 N Sample Ave, Tampa, FL 33604", Phone: "(813) 555-0171", Website: "https://sampleoaks.portal.com/", Business: "Sample Oaks Apartments" });
+});
+test("Fieldwork: a copied Search panel works, using the Website button's link", () => {
+  const t = "Bay Property Group\nWebsite\nDirections\nSave\nCall\n4.6\n118 Google reviews\nProperty management company in Tampa, Florida\nAddress: 200 W Bay St Suite 4, Tampa, FL 33602\nHours: Open · Closes 5 PM\nPhone: (813) 555-0144";
+  const r = parseProfile(t, [{ href: "https://www.google.com/x", text: "Directions" }, { href: "https://baygroup.example.com/?utm_source=gbp", text: "Website" }]);
+  assert.deepEqual(r, { Address: "200 W Bay St Suite 4, Tampa, FL 33602", Phone: "(813) 555-0144", Website: "https://baygroup.example.com/", Business: "Bay Property Group" });
+});
+test("Fieldwork: links and manager names", () => {
+  assert.deepEqual(readGoogleUrl("https://www.google.com/maps/place/Sample+Oaks/@28.0,-82.4,17z"), { Business: "Sample Oaks" });
+  assert.deepEqual(readGoogleUrl("https://maps.google.com/?q=Sample+Oaks,+100+N+Sample+Ave,+Tampa,+FL+33604&ftid=1"), { Address: "100 N Sample Ave, Tampa, FL 33604", Business: "Sample Oaks" });
+  assert.equal(findManager("Meet the team\nMaria Lopez\nProperty Manager\nCall us"), "Maria Lopez");
+  assert.equal(findManager("Community Manager: Dana Cole"), "Dana Cole");
+  assert.equal(findManager("Contact Us\nProperty Manager\nOffice Hours"), "");
+});
+test("Fieldwork leads: manager only, saved, no duplicates, only known fields", async () => {
+  setUser({ id: "u1", email: "caller@example.com", roles: ["caller"] });
+  assert.equal((await call("fwleads")).status, 403);
+  assert.equal((await call("fwleads", { method: "POST", body: { Business: "X" } })).status, 403);
+  setUser({ id: "m1", email: "boss@example.com", roles: ["manager"] });
+  assert.equal((await call("fwleads", { method: "POST", body: { Phone: "8135550171" } })).status, 400);
+  const r = await call("fwleads", { method: "POST", body: { Business: "Sample Oaks", Phone: "(813) 555-0171", Junk: 1 } });
+  assert.equal(r.status, 200);
+  const { record } = await r.json();
+  assert.deepEqual(record.fields, { Status: "New", Business: "Sample Oaks", Phone: "(813) 555-0171" });
+  assert.equal((await call("fwleads", { method: "POST", body: { Business: "Other name", Phone: "+1 813 555 0171" } })).status, 409);
+  assert.equal((await call("fwleads", { method: "POST", body: { Business: "Z", Website: "javascript:alert(1)" } })).status, 400);
+  const p = await call(`fwleads/${record.id}`, { method: "PATCH", body: { Status: "Called" } });
+  assert.equal((await p.json()).record.fields.Status, "Called");
+});
+test("Fieldwork lookup: opens share links, reads the website, refuses private addresses", async () => {
+  setUser({ id: "m1", email: "boss@example.com", roles: ["manager"] });
+  const real = globalThis.fetch; const seen = [];
+  globalThis.fetch = async (url, init) => {
+    const u = String(url);
+    const web = (b) => new Response(b, { status: 200, headers: { "content-type": "text/html" } });
+    if (/goo\.gl|example\.com|169\.254|localhost/.test(u)) seen.push(u);
+    if (u.startsWith("https://maps.app.goo.gl/")) return new Response(null, { status: 302, headers: { location: "https://www.google.com/maps/place/Sample+Oaks/@28,-82" } });
+    if (u === "https://oaks.example.com/") return web('<a href="/contact">Contact</a><a href="tel:+18135550171">Call</a><p>Professionally managed by Bay Group</p>');
+    if (u === "https://oaks.example.com/contact") return web("<div>Maria Lopez</div><div>Property Manager</div>");
+    if (u === "https://evil.example.com/") return new Response(null, { status: 302, headers: { location: "http://169.254.169.254/latest" } });
+    return real(url, init);
+  };
+  try {
+    const go = async (body) => (await call("fwleads/lookup", { method: "POST", body })).json();
+    assert.deepEqual((await go({ link: "https://maps.app.goo.gl/abc" })).link, { Business: "Sample Oaks" });
+    assert.deepEqual((await go({ website: "https://oaks.example.com/" })).site, { "Property Manager": "Maria Lopez", Notes: "Managed by Bay Group", Phone: "(813) 555-0171" });
+    for (const w of ["https://evil.example.com/", "http://169.254.169.254/", "http://localhost/", "http://[::1]/"]) assert.deepEqual((await go({ website: w })).site, {});
+    assert.ok(!seen.some((u) => /169\.254|localhost/.test(u)));
+  } finally { globalThis.fetch = real; }
+});
