@@ -8,7 +8,7 @@ const STEPS = {
     { sel: ".todos", title: "Do next", text: "Your to-do list. Tap a card to go straight to that work. When this list is empty, you're caught up." },
     { sel: ".stats", title: "Your pipeline", text: "Total leads, how many are ready for callers, and total acres. Tap a number to see those leads." },
     { sel: ".factspill", title: "Background lookups", text: "When this shows, land facts are being looked up from public maps. Keep working; it fills in on its own." },
-    { sel: ".tabbar", title: "The tabs", text: "Today, Leads (every property), Calls (the calling screen), Fieldwork (your cleanup script and leads) and More (buyers, pricing, mail, numbers and your team)." },
+    { sel: ".tabbar", title: "The tabs", text: "Today, Leads (every property), Calls (the calling screen) and More (Fieldwork, buyers, pricing, mail, numbers and your team)." },
     { sel: ".top .me", title: "Your account", text: "Your login and the Log out button." },
     { sel: "#tourbtn", title: "Tutorial mode", text: "Tutorial mode is on, so every page you open will walk you through itself once. Tap here any time to turn it off or on." },
   ],
@@ -77,7 +77,7 @@ const STEPS = {
     { sel: ".tablewrap", title: "Top leads", text: "Your best leads by call priority." },
   ],
   more: [
-    { sel: ".morelist", title: "Business tools", text: "Buyers, pricing, mail and texts, and your numbers." },
+    { sel: ".morelist", title: "Business tools", text: "Fieldwork, buyers, pricing, mail and texts, and your numbers." },
     { sel: ".morelist:nth-of-type(2)", title: "Team and account", text: "Logins for your callers, the call scripts, and your own account." },
   ],
   users: [

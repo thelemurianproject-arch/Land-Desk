@@ -71,12 +71,12 @@ function errorBox(err) {
 const loading = () => h("div", { class: "loading" }, "Loading…");
 
 // ---------- layout
-// Five tabs for managers, two for callers. Everything else lives under More.
+// Four tabs for managers, two for callers. Everything else lives under More.
 const TABS = {
-  manager: [["#/today", "Today", "☀"], ["#/leads", "Leads", "▦"], ["#/queue", "Calls", "☎"], ["#/fieldwork", "Fieldwork", "⚒"], ["#/more", "More", "☰"]],
+  manager: [["#/today", "Today", "☀"], ["#/leads", "Leads", "▦"], ["#/queue", "Calls", "☎"], ["#/more", "More", "☰"]],
   caller: [["#/queue", "Calls", "☎"], ["#/scripts", "Script", "✎"]],
 };
-const MORE_PATHS = ["more", "findleads", "owners", "owner", "buyer", "pricing", "buyers", "outreach", "sources", "users", "account", "numbers", "import", "skiptrace", "hot", "new", "scripts"];
+const MORE_PATHS = ["more", "fieldwork", "findleads", "owners", "owner", "buyer", "pricing", "buyers", "outreach", "sources", "users", "account", "numbers", "import", "skiptrace", "hot", "new", "scripts"];
 function nav() {
   const here = (location.hash.replace(/^#\//, "").split("?")[0].split("/")[0]) || "";
   const tabs = TABS[S.role === "manager" ? "manager" : "caller"];
@@ -289,7 +289,7 @@ function fieldworkView() {
       : fwOther(s).flatMap(([title, list]) => [h("h2", { class: "section" }, title), folds(list)])));
   };
   draw();
-  mount(shell("", h("div", { class: "pagehead" }, h("h1", {}, "Fieldwork"), h("a", { class: "btn primary round", href: "#/fieldwork/new" }, "+ Add lead")), seg, body));
+  mount(shell("", h("a", { class: "back", href: "#/more" }, "‹ More"), h("div", { class: "pagehead" }, h("h1", {}, "Fieldwork"), h("a", { class: "btn primary round", href: "#/fieldwork/new" }, "+ Add lead")), seg, body));
 }
 async function fwLeadList(body) {
   body.replaceChildren(loading());
@@ -489,6 +489,7 @@ function moreView() {
   const row = (href, icon, title, sub) => h("a", { class: "morerow", href }, h("span", { class: "mi", "aria-hidden": "true" }, icon), h("span", { class: "mt" }, h("b", {}, title), h("span", {}, sub)), h("span", { class: "tdgo", "aria-hidden": "true" }, "›"));
   mount(shell("More",
     h("div", { class: "morelist" },
+      row("#/fieldwork", "⚒", "Fieldwork", "Your cleanup script and leads"),
       row("#/buyers", "🤝", "Buyers", "Who buys what, and matches"),
       row("#/pricing", "$", "Pricing", "Price per acre and your offer"),
       row("#/outreach", "✉", "Mail & texts", "Letters, postcards and texts"),
