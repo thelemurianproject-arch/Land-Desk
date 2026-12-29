@@ -11,8 +11,9 @@ export class SkipApiError extends Error {
 
 export const skipConfigured = () => Boolean(process.env.TRACERFY_API_KEY);
 export const monthlyLimit = () => Number(process.env.SKIPTRACE_MONTHLY_CREDITS) || 2500;
-// Worst case per lead: 5 (owner lookup) + up to 2 DNC checks x 5.
-export const MAX_CREDITS_PER_LEAD = 15;
+// Worst case per lead: up to 3 owner searches x 5 (each only charged when it finds someone)
+// + up to 2 DNC checks x 5.
+export const MAX_CREDITS_PER_LEAD = 25;
 
 async function tf(path: string, payload: unknown): Promise<any> {
   const key = process.env.TRACERFY_API_KEY;
@@ -82,7 +83,12 @@ export const fmtPhone = (v: unknown) => { const d = digits(v); return d.length =
 
 // "12 Oak Rd, Smithfield, NC 27577" -> parts. Returns null when it can't be split safely.
 export function splitAddress(s: unknown): { address: string; city: string; state: string; zip?: string } | null {
-  const parts = String(s ?? "").split(",").map((p) => p.trim()).filter(Boolean);
+  let parts = String(s ?? "").split(",").map((p) => p.trim()).filter(Boolean);
+  // "3316 Trenton St, Florence SC 29501-7340": city, state and ZIP in the last part
+  if (parts.length === 2) {
+    const m2 = parts[1].match(/^(.*\S)\s+([A-Za-z]{2})\s*(\d{5})?(?:-\d{4})?$/);
+    if (m2) parts = [parts[0], m2[1], `${m2[2]} ${m2[3] || ""}`.trim()];
+  }
   if (parts.length < 3) return null;
   const m = parts[parts.length - 1].match(/^([A-Za-z]{2})\s*(\d{5})?/);
   if (!m) return null;
@@ -95,6 +101,37 @@ export function splitName(name: string): { first_name: string; last_name: string
   if (n.includes(",")) { const [last, rest] = n.split(",").map((x) => x.trim()); const first = (rest || "").split(" ")[0]; return first && last ? { first_name: first, last_name: last } : null; }
   const w = n.split(" ").filter((x) => !/^(JR|SR|II|III|IV)\.?$/i.test(x));
   return w.length >= 2 ? { first_name: w[0], last_name: w[w.length - 1] } : null;
+}
+
+// Owners that aren't a person: skip tracing by name finds nothing for these, so search for whoever
+// owns or uses their mailing address instead (often the pastor, an officer or a family member).
+export const isOrg = (name: string, type?: string) =>
+  /LLC|company|trust|estate|church|government/i.test(String(type || "")) ||
+  /\b(LLC|L\.L\.C|INC|CORP|CORPORATION|CO|COMPANY|TRUST|TRUSTEES?|ESTATE|HEIRS|LP|LLP|LTD|BANK|CHURCH|MINISTRIES|MINISTRY|TEMPLE|CHAPEL|FELLOWSHIP|ASSOCIATION|ASSN|PARTNERS|PARTNERSHIP|HOLDINGS|PROPERTIES|INVESTMENTS|FARMS?|ENTERPRISES|FOUNDATION|COUNTY|CITY OF|STATE OF|BOARD)\b/i.test(String(name || ""));
+
+// Every way to search for this owner, best first. The lookup stops at the first one that finds
+// someone with a phone number, so a deeper search only runs (and only costs) when the first misses.
+// 1. the parcel number (finds people tied to the land itself)
+// 2. a person owner: by name at their mailing address
+// 3. whoever owns their mailing address (for churches, companies and trusts this finds a real person)
+// 4. whoever owns the land's own street address
+export function buildQueries(p: Record<string, any>, o: Record<string, any>): Query[] {
+  const out: Query[] = [];
+  const apn = String(p["APN / Parcel ID"] || "").trim();
+  const county = String(p.County || "").trim();
+  const state = String(p.State || "").trim().toUpperCase();
+  if (apn && county && /^[A-Z]{2}$/.test(state)) out.push({ kind: "parcel", parcel_id: apn, county, state });
+  const mail = splitAddress(o["Mailing Address"]);
+  const org = isOrg(String(o["Owner Name"] || ""), o["Owner Type"]);
+  const name = org ? null : splitName(String(o["Owner Name"] || ""));
+  if (mail && name) out.push({ kind: "address", ...mail, find_owner: false, ...name });
+  if (mail) out.push({ kind: "address", ...mail, find_owner: true });
+  const locRaw = String(p["Location / Address"] || "");
+  if (/^\d+[A-Za-z]?\s+\S/.test(locRaw.trim()) && !/\bACS?\b|\bACRES?\b/i.test(locRaw)) {
+    const loc = splitAddress(`${locRaw}${state && !/,\s*[A-Z]{2}\b/.test(locRaw) ? ", " + state : ""}`);
+    if (loc && !(mail && loc.address.toUpperCase() === mail.address.toUpperCase())) out.push({ kind: "address", ...loc, find_owner: true });
+  }
+  return out.slice(0, 3);
 }
 
 // Pick the best way to search: parcel ID first (best for land), then the owner by name at their
@@ -119,7 +156,11 @@ const isMobile = (t: unknown) => /mobile|wireless|cell/i.test(String(t || ""));
 export function pickPerson(resp: any) {
   const persons: any[] = Array.isArray(resp?.persons) ? resp.persons : [];
   if (!resp?.hit || !persons.length) return null;
-  const person = persons.find((x) => x?.property_owner) || persons[0];
+  const callable = (x: any) => (Array.isArray(x?.phones) ? x.phones : []).filter((ph: any) => !ph.dnc && !ph.tcpa).length;
+  const withPhones = persons.filter((x) => Array.isArray(x?.phones) && x.phones.length && !x.deceased);
+  const person = persons.find((x) => x?.property_owner && Array.isArray(x.phones) && x.phones.length)
+    || [...withPhones].sort((a, b) => callable(b) - callable(a))[0]
+    || persons.find((x) => x?.property_owner) || persons[0];
   const phones = (Array.isArray(person.phones) ? person.phones : [])
     .map((ph: any) => ({ ...ph, number: fmtPhone(ph.number) }))
     .filter((ph: any) => ph.number)
