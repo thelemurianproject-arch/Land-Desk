@@ -48,6 +48,7 @@ const STEPS = {
     { sel: ".qhead", title: "Who you're calling", text: "The owner, their land, and which script fits them." },
     { sel: ".card.say", title: "Say this", text: "Read the opening as written. \"More help\" has answers to the questions owners usually ask." },
     { sel: ".main > .notesfold", title: "Earlier calls", text: "Notes from past calls to this owner. Read them before you dial." },
+    { sel: ".othernums", title: "Other numbers", text: "Open this for more numbers that were found. Only ones that passed the Do Not Call check can be called." },
     { sel: ".callbar", title: "Call and log it", text: "Tap Call to dial. When you hang up, pick what happened. The next owner comes up on its own." },
     { sel: ".tabbar", title: "The tabs", text: "Move between screens here. Calls always brings you back to this calling screen." },
     { sel: "#tourbtn", title: "Tutorial mode", text: "Tap here any time to turn the tutorial off or on." },

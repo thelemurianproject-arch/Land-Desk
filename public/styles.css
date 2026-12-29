@@ -534,3 +534,9 @@ details.login > summary .lc3 { font-weight: 400; }
 .pastebox h3 { margin-top: 0; }
 .fwlinks { margin: 0 0 0.9rem; }
 .fwlinks:empty { display: none; }
+
+/* ---------- Other numbers on the call page ---------- */
+.othernums { padding: 0.8rem 1rem; margin: 0.6rem 0; text-align: left; }
+.othernums summary { cursor: pointer; font-weight: 700; }
+.onum { display: flex; justify-content: space-between; align-items: center; gap: 0.75rem; padding: 0.6rem 0; border-bottom: 1px solid var(--sand-2); }
+.onum .btn { margin: 0; white-space: nowrap; }

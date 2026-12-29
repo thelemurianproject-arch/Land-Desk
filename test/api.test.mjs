@@ -1328,3 +1328,31 @@ test("buildings: those leads stay out of skip trace until you OK them", async ()
   c = await (await call("skiptrace/candidates")).json();
   assert.deepEqual(c, { parcelIds: [A, B], held: 0 });
 });
+
+// ---- other numbers on the call page
+const { parsePhones, phonesFor, markPhone } = await import("../src/otherphones.js");
+test("other numbers: blocked ones never leave the server, unchecked ones need a check, checks expire", () => {
+  const t = "(813) 555-0100 (Landline)\n(813) 555-0101 (Mobile, DNC)\n(813) 555-0102 (Mobile, clean 2026-12-29)\n(813) 555-0103 (unknown)\n(813) 555-0104 (Mobile, TCPA litigator)";
+  assert.deepEqual(parsePhones(t, "2026-12-29").map((p) => p.state), ["check", "blocked", "ok", "check", "blocked"]);
+  assert.equal(parsePhones(t, "2027-01-29")[2].state, "ok"); assert.equal(parsePhones(t, "2027-01-30")[2].state, "check");
+  const c = phonesFor(t, "2026-12-29", false);
+  assert.deepEqual(c, { ok: [{ phone: "(813) 555-0102", type: "Mobile" }], check: [], unchecked: 2, blocked: 2 });
+  assert.ok(!/0101|0104/.test(JSON.stringify(phonesFor(t, "2026-12-29", true))));
+  assert.match(markPhone(t, "(813) 555-0100", "clean", "2026-12-29"), /^\(813\) 555-0100 \(Landline, clean 2026-12-29\)\n\(813\) 555-0101 \(Mobile, DNC\)/);
+});
+test("other numbers: manager checks one; callers can't; flagged ones are refused", async () => {
+  const PA = "recPARCEL0000000N", OA = "recOWNER00000000N";
+  db.tbl95ljz29pzmCOYU = { [PA]: { Owner: [OA] } };
+  const own = db.tblG2XwXNuby6fU8W = { [OA]: { "DNC Status": "Clear", "Other Phones": "(813) 555-0100 (Landline)\n(813) 555-0111 (Mobile)\n(813) 555-0122 (Mobile, DNC)" } };
+  const go = (phone) => call("skiptrace/number", { method: "POST", body: { parcelId: PA, phone } });
+  setUser({ id: "u1", email: "caller@example.com", roles: ["caller"] });
+  assert.equal((await go("(813) 555-0100")).status, 403);
+  setUser({ id: "u2", email: "boss@example.com", roles: ["manager"] });
+  tracerfyCalls = [];
+  assert.equal((await go("(813) 555-0122")).status, 409); assert.equal((await go("(999) 555-0000")).status, 404); assert.equal(tracerfyCalls.length, 0);
+  const a = await (await go("(813) 555-0100")).json(); assert.equal(a.result, "clean"); assert.equal(a.others.ok[0].phone, "(813) 555-0100");
+  const b = await (await go("(813) 555-0111")).json(); assert.equal(b.result, "DNC"); assert.equal(b.others.blocked, 2);
+  assert.match(own[OA]["Other Phones"], /0100 \(Landline, clean \d{4}-\d\d-\d\d\)\n\(813\) 555-0111 \(Mobile, DNC\)/);
+  assert.equal(own[OA]["DNC Status"], "Clear");
+  const n = tracerfyCalls.length; await go("(813) 555-0100"); assert.equal(tracerfyCalls.length, n, "a fresh check isn't paid for twice");
+});

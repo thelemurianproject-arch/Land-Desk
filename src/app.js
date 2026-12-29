@@ -161,6 +161,29 @@ async function queueView() {
   }
   renderLead(0, "before");
 }
+// Drop-down with the other numbers skip tracing found. dial(phone) runs when one is tapped.
+function otherNumbers(r, i, step, dial) {
+  const o = r.others; if (!o) return null;
+  const total = o.ok.length + o.unchecked + o.blocked; if (!total) return null;
+  const err = h("p", { class: "form-error" });
+  const row = (n, right) => h("div", { class: "onum" }, h("div", {}, h("b", {}, n.phone), n.type ? h("span", { class: "muted small" }, ` ${n.type}`) : null), right);
+  return h("details", { class: "card othernums", open: r.numsOpen ? true : null, ontoggle: (e) => { r.numsOpen = e.currentTarget.open; } },
+    h("summary", {}, `Other numbers (${total})`),
+    o.ok.map((n) => row(n, h("a", { class: "btn primary", href: `tel:${n.phone.replace(/[^\d+]/g, "")}`, onclick: () => dial(n.phone) }, "Call"))),
+    o.check.map((n) => row(n, h("button", { class: "btn", type: "button", onclick: async (e) => {
+      const b = e.currentTarget; b.disabled = true; b.textContent = "Checking…"; err.textContent = "";
+      try {
+        const d = await api("skiptrace/number", { method: "POST", body: { parcelId: r.id, phone: n.phone } });
+        r.others = d.others; r.numsOpen = true;
+        if (d.result === "TCPA litigator") { toast("Litigator: this owner is blocked now. Don't call.", "bad"); queueCache.splice(i, 1); return queueCache.length ? renderLead(Math.min(i, queueCache.length - 1)) : queueView(); }
+        toast(d.result === "clean" ? "Clear to call." : "On a Do Not Call list. Blocked.", d.result === "clean" ? undefined : "bad");
+        renderLead(i, step);
+      } catch (x) { err.textContent = x.message; b.disabled = false; b.textContent = "Check first"; }
+    } }, "Check first"))),
+    o.check.length ? h("p", { class: "muted small" }, "Each check looks at the Do Not Call lists and uses up to 5 credits. It's good for 31 days.") : null,
+    !o.check.length && o.unchecked ? h("p", { class: "muted small" }, `${o.unchecked} not checked yet. Ask your manager.`) : null,
+    o.blocked ? h("p", { class: "muted small" }, `${o.blocked} hidden: on a Do Not Call list.`) : null, err);
+}
 // One lead, two steps: before the call (who, what to say, call) and after (what happened).
 function renderLead(i, step = "before") {
   const r = queueCache[i]; if (!r) return queueView();
@@ -179,6 +202,7 @@ function renderLead(i, step = "before") {
     h("p", {}, f["Caller Summary"] || ""),
     h("span", { class: `badge track-${k}` }, `${T.name} script`));
   const earlier = f["Caller Notes"] ? h("details", { class: "notesfold" }, h("summary", {}, `Earlier calls (${f["Call Attempts"] || 0})`), h("pre", { class: "notes" }, f["Caller Notes"])) : null;
+  const others = otherNumbers(r, i, step, (n) => { r.dialed = n; setTimeout(() => renderLead(i, "after"), 600); });
   const skip = queueCache.length > 1 ? h("button", { class: "link quiet", type: "button", onclick: () => renderLead((i + 1) % queueCache.length, "before") }, "Skip this one for now") : null;
 
   if (step === "before") {
@@ -193,8 +217,9 @@ function renderLead(i, step = "before") {
           h("details", {}, h("summary", {}, "If they ask…"), h("dl", {}, OBJECTIONS.map(([qq, a]) => [h("dt", {}, qq), h("dd", {}, fill(a, ctx))]))))),
       earlier,
       h("div", { class: "callbar" },
-        phone ? h("a", { class: "btn call", href: `tel:${String(phone).replace(/[^\d+]/g, "")}`, onclick: () => setTimeout(() => renderLead(i, "after"), 600) }, `📞  Call ${phone}`)
+        phone ? h("a", { class: "btn call", href: `tel:${String(phone).replace(/[^\d+]/g, "")}`, onclick: () => { r.dialed = ""; setTimeout(() => renderLead(i, "after"), 600); } }, `📞  Call ${phone}`)
               : h("p", { class: "form-error" }, "No phone on file. Skip this one."),
+        others,
         h("div", { class: "callsub" }, h("button", { class: "link", type: "button", onclick: () => renderLead(i, "after") }, "Already called? Log it"), skip))));
   }
 
@@ -213,9 +238,11 @@ function renderLead(i, step = "before") {
   const notes = h("textarea", { rows: 3, placeholder: "What did they say? Names, best time to call, anything about the land." });
   const err = h("p", { class: "form-error" });
   const save = h("button", { class: "btn primary wide", type: "button", disabled: true }, "Pick what happened");
+  const wrongTip = h("p", { class: "small warn hidden" }, "There are other numbers to try above. Saving Wrong number takes this owner off your list.");
   const btns = outs.map(([val, label, sub, tone]) => h("button", { type: "button", class: `outbig ${tone}`, onclick: (e) => {
     picked = val; btns.forEach((b) => b.classList.remove("on")); e.currentTarget.classList.add("on");
     dateBox.classList.toggle("hidden", val !== "Call back later");
+    wrongTip.classList.toggle("hidden", val !== "Wrong number" || !(r.others?.ok.length || r.others?.check.length));
     save.disabled = false; save.textContent = val === "Asked not to be called" ? "Remove them and go to next" : "Save and go to next";
     err.textContent = "";
   } }, h("b", {}, label), h("span", {}, sub)));
@@ -224,17 +251,19 @@ function renderLead(i, step = "before") {
     if (picked === "Call back later" && !date.value) return (err.textContent = "Pick the day they gave you.");
     save.disabled = true;
     try {
-      await api(`call/${r.id}`, { method: "POST", body: { outcome: picked, nextDate: date.value || undefined, notes: notes.value } });
+      await api(`call/${r.id}`, { method: "POST", body: { outcome: picked, nextDate: date.value || undefined, notes: [r.dialed ? `Called ${r.dialed}.` : "", notes.value].filter(Boolean).join(" ") } });
       toast(picked === "Asked not to be called" ? "Removed. They won't be called again." : picked.startsWith("Interested") ? "Sent to your manager. Nice work." : "Saved.");
       queueCache.splice(i, 1);
       queueCache.length ? renderLead(Math.min(i, queueCache.length - 1), "before") : queueView();
     } catch (x) { err.textContent = x.message; save.disabled = false; }
   };
   mount(shell("", progress,
-    h("div", { class: "qhead small" }, h("h1", {}, owner), phone ? h("p", {}, h("a", { href: `tel:${String(phone).replace(/[^\d+]/g, "")}` }, `Call again: ${phone}`)) : null),
+    h("div", { class: "qhead small" }, h("h1", {}, owner), phone ? h("p", {}, h("a", { href: `tel:${String(phone).replace(/[^\d+]/g, "")}` }, `Call again: ${phone}`)) : null,
+      r.dialed ? h("p", { class: "muted small" }, `Last dialed: ${r.dialed}`) : null),
+    others,
     h("h2", { class: "section" }, "How did it go?"),
     h("div", { class: "outgrid" }, btns),
-    dateBox, notes, save, err,
+    wrongTip, dateBox, notes, save, err,
     h("p", { class: "mid" }, h("button", { class: "link quiet", type: "button", onclick: () => renderLead(i, "before") }, "‹ Back to the script"))));
 }
 

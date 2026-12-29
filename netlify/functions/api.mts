@@ -20,6 +20,7 @@ import {
   OutreachError, mailConfigured, mailMonthlyLimit, textingEnabled, textingConfigured, textHoursOK,
   textDue, textBody, sendText, toE164, todayET as todayET2, ACTIVE_STAGES, callHoursOK } from "../../lib/outreach.mts";
 import { runMail, findDueMail, mailMonthUsed } from "../../lib/mailrun.mts";
+import { parsePhones, phonesFor, markPhone } from "../../src/otherphones.js";
 import { buildingHold } from "../../src/buildings.js";
 import { FW_FIELDS, readLink, readWebsite, leadKey } from "../../lib/fieldwork.mts";
 import { cleanRow, dupKey, type CleanRow } from "../../lib/importlead.mts";
@@ -147,12 +148,16 @@ export default async (req: Request, context: Context) => {
       if (!callHoursOK()) return json({ records: [], closed: true });
       const recs = await list(T.parcels, {
         formula: `OR({Dial Status}='READY',{Dial Status}='Wait - outside 8am-8pm ET')`,
-        fields: [...CALLER_READ, "Call Priority"],
+        fields: [...CALLER_READ, "Call Priority", "Owner"],
         sort: [{ field: "Call Priority", direction: "desc" }],
         max: 300,
       });
+      // Extra numbers from skip tracing, for the drop-down. The call page still works if this read fails.
+      const extra = new Map<string, string>();
+      if (recs.length) for (const o of await list(T.owners, { formula: `AND({Other Phones}!='', NOT({Opted Out}), {DNC Status}='Clear')`, fields: ["Other Phones"] }).catch(() => [])) extra.set(o.id, o.fields["Other Phones"]);
+      const day = new Date().toLocaleDateString("en-CA", { timeZone: "America/New_York" });
       return json({
-        records: recs.map((r) => ({ id: r.id, fields: pick(r.fields, CALLER_READ) })),
+        records: recs.map((r) => { const t = extra.get((r.fields.Owner || [])[0]); return { id: r.id, fields: pick(r.fields, CALLER_READ), ...(t ? { others: phonesFor(t, day, isManager) } : {}) }; }),
       });
     }
 
@@ -327,6 +332,31 @@ export default async (req: Request, context: Context) => {
           if (!cur || (!cur.fields["APN / Parcel ID"] && p.fields["APN / Parcel ID"])) byOwner.set(oid, p);
         }
         return json({ parcelIds: [...byOwner.values()].map((p) => p.id), held: [...heldOwners].filter((o) => !byOwner.has(o)).length });
+      }
+      // Check one extra number so it can be dialed from the call page.
+      if (id === "number" && method === "POST") {
+        const b = await body(req);
+        if (!/^rec[A-Za-z0-9]{14}$/.test(String(b.parcelId))) throw new HttpError(400, "Pick a lead first");
+        const oid = ((await get(T.parcels, b.parcelId)).fields.Owner || [])[0];
+        if (!oid) throw new HttpError(400, "No owner on this lead");
+        const o = (await get(T.owners, oid)).fields;
+        const text = o["Other Phones"] || "";
+        const n = parsePhones(text, etToday).find((x) => x.phone === b.phone);
+        if (!n) throw new HttpError(404, "That number isn't on this owner");
+        if (o["Opted Out"] || o["DNC Status"] === "Litigator flag" || n.state === "blocked") throw new HttpError(409, "This number can't be called");
+        if (n.state === "ok") return json({ result: "clean", credits: 0, others: phonesFor(text, etToday, true) });
+        if (!skipConfigured()) throw new SkipConfigError("Skip tracing is not set up yet. Add TRACERFY_API_KEY in Netlify.");
+        const used = await monthUsed();
+        if (used + 5 > monthlyLimit()) throw new HttpError(402, `Monthly skip-trace limit reached (${used} of ${monthlyLimit()} credits used).`);
+        const c = (await dncCheck([n.phone])).get(digitsOf(n.phone));
+        if (!c) throw new HttpError(502, "The Do Not Call check didn't answer. Try again later.");
+        const result = c.litigator ? "TCPA litigator" : c.is_clean === true && !c.national_dnc && !c.state_dnc ? "clean" : "DNC";
+        const next = markPhone(text, n.phone, result, etToday);
+        const credits = Number(c.credits_deducted) || 0;
+        // A litigator flag on any number blocks the whole owner, same as in a skip trace.
+        await update(T.owners, oid, { "Other Phones": next, ...(result === "TCPA litigator" ? { "DNC Status": "Litigator flag" } : {}) });
+        await create(T.skiplog, { Run: `${etToday} · extra number check`, Date: etToday, "Leads Sent": 1, Hits: result === "clean" ? 1 : 0, "Credits Used": credits, "Run By": user.name });
+        return json({ result, credits, others: phonesFor(next, etToday, true) });
       }
       if (id === "approve" && method === "POST") {
         const ids = await ownerIdsWaiting();
