@@ -111,21 +111,21 @@ export const isOrg = (name: string, type?: string) =>
 
 // Every way to search for this owner, best first. The lookup stops at the first one that finds
 // someone with a phone number, so a deeper search only runs (and only costs) when the first misses.
-// 1. the parcel number (finds people tied to the land itself)
-// 2. a person owner: by name at their mailing address
-// 3. whoever owns their mailing address (for churches, companies and trusts this finds a real person)
+// 1. a person owner: by name at their mailing address
+// 2. whoever owns their mailing address (for churches, companies and trusts this finds a real person)
+// 3. the land's parcel number (finds people tied to the land itself)
 // 4. whoever owns the land's own street address
 export function buildQueries(p: Record<string, any>, o: Record<string, any>): Query[] {
   const out: Query[] = [];
   const apn = String(p["APN / Parcel ID"] || "").trim();
   const county = String(p.County || "").trim();
   const state = String(p.State || "").trim().toUpperCase();
-  if (apn && county && /^[A-Z]{2}$/.test(state)) out.push({ kind: "parcel", parcel_id: apn, county, state });
   const mail = splitAddress(o["Mailing Address"]);
   const org = isOrg(String(o["Owner Name"] || ""), o["Owner Type"]);
   const name = org ? null : splitName(String(o["Owner Name"] || ""));
   if (mail && name) out.push({ kind: "address", ...mail, find_owner: false, ...name });
   if (mail) out.push({ kind: "address", ...mail, find_owner: true });
+  if (apn && county && /^[A-Z]{2}$/.test(state)) out.push({ kind: "parcel", parcel_id: apn, county, state });
   const locRaw = String(p["Location / Address"] || "");
   if (/^\d+[A-Za-z]?\s+\S/.test(locRaw.trim()) && !/\bACS?\b|\bACRES?\b/i.test(locRaw)) {
     const loc = splitAddress(`${locRaw}${state && !/,\s*[A-Z]{2}\b/.test(locRaw) ? ", " + state : ""}`);
