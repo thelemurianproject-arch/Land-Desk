@@ -138,8 +138,12 @@ export async function findParcel(p: Record<string, any>): Promise<{ rings: Ring[
     const isPin = /^\d{4,6}-\d{2}-\d{4}/.test(raw); // Franklin 2911-43-1837, Johnston 272000-19-1441
     const tokens = raw.split(/[^0-9A-Za-z]+/).filter(Boolean);
     const match = isPin ? `parno IN (${list})` : `altparno LIKE ${sq(tokens.join("%") + "%")}`;
-    const where = `${county ? `cntyname=${sq(title)} AND ` : ""}${match}`;
-    const j = await getJSON(`${SOURCES.ncParcels}?${qs({ where, outFields: "parno,altparno,gisacres,improvval,struct,parusedesc,ownname,ownname2,mailadd,mcity,mstate,mzip,siteadd,scity,saledatetx", returnGeometry: true, outSR: 4326, resultRecordCount: 10, f: "geojson" })}`, {}, 8500);
+    // One old number can cover 60+ house lots split off a tract, so only ask for the exact number or a similar
+    // acreage: that way the real tract is never crowded out of the results.
+    const size = Number(p.Acres) || 0;
+    const near = !isPin && size > 0 ? ` AND (altparno LIKE ${sq(tokens.join("%"))} OR gisacres BETWEEN ${size / 2} AND ${size * 2})` : "";
+    const where = `${county ? `cntyname=${sq(title)} AND ` : ""}${match}${near}`;
+    const j = await getJSON(`${SOURCES.ncParcels}?${qs({ where, outFields: "parno,altparno,gisacres,improvval,struct,parusedesc,ownname,ownname2,mailadd,mcity,mstate,mzip,siteadd,scity,saledatetx", returnGeometry: true, outSR: 4326, resultRecordCount: 50, f: "geojson" })}`, {}, 8500);
     const feats = j?.features || []; if (!feats.length) return null;
     const want = Number(p.Acres) || 0;
     // Split tracts share a number ("130529 0035", "130529 0035 02"...): the exact number wins, then the closest acreage.
@@ -344,7 +348,7 @@ export function osmSummarize(c: Pt, els: any[]) {
 
 // ---------- put it together (two calls, so each fits inside the server's 10-second limit)
 export type Shape = { rings: Ring[]; source: string; notes: string[] };
-export type ParcelResult = { fields: Record<string, any>; shape: Shape | null; notes: string[] };
+export type ParcelResult = { fields: Record<string, any>; shape: Shape | null; notes: string[]; mismatch?: boolean };
 const r6 = (n: number) => Math.round(n * 1e6) / 1e6;
 function simplify(r: Ring, max = 200): Ring { if (r.length <= max) return r; const step = r.length / max; const out = Array.from({ length: max }, (_, i) => r[Math.floor(i * step)]); out.push(r[r.length - 1]); return out; }
 export async function parcelStep(p: Record<string, any>): Promise<ParcelResult> {
@@ -352,8 +356,8 @@ export async function parcelStep(p: Record<string, any>): Promise<ParcelResult> 
   let parcel: Awaited<ReturnType<typeof findParcel>> = null;
   try { parcel = await findParcel(p); } catch (e: any) { notes.push(`The state parcel map didn't answer (${/abort/i.test(e?.message || "") ? "too slow" : e?.message || "no answer"}); try again later.`); return { fields: {}, shape: null, notes }; }
   if (parcel?.mismatch) {
-    notes.push(`The closest parcel with this number is ${parcel.acres} acres (your list says ${p.Acres}), so it may be a different parcel: check the parcel number.`);
-    return { fields: {}, shape: null, notes };
+    notes.push(`The nearest match on the state map is ${parcel.acres} acres (your list says ${p.Acres}), so it may be a different parcel: check the parcel number.`);
+    return { fields: {}, shape: null, notes, mismatch: true };
   }
   if (!parcel || !parcel.rings.length) {
     notes.push(["NC", "FL"].includes(String(p.State || "").toUpperCase()) ? "Couldn't find this parcel number on the state parcel map." : "Automatic lookups cover NC and FL parcels.");

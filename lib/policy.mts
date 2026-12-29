@@ -39,6 +39,7 @@ export const OUTCOMES = [
 // Parcel fields the manager may edit. Computed fields (formulas, lookups,
 // rollups) are excluded because Airtable rejects writes to them.
 export const PARCEL_EDITABLE = [
+  "Buildings on Map", // saving it marks the building as checked by you
   "Parcel Label", "State", "County", "APN / Parcel ID", "Location / Address", "Acres",
   "Est. Market Value", "Target Offer", "Lead Signals", "Source URL", "Date Found",
   "Status", "Exit Path", "Forest Type", "Canopy Cover %", "Water Present",

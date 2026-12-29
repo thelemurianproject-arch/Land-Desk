@@ -1265,3 +1265,66 @@ test("Fieldwork lookup: opens share links, reads the website, refuses private ad
     assert.ok(!seen.some((u) => /169\.254|localhost/.test(u)));
   } finally { globalThis.fetch = real; }
 });
+
+// ---- wrong-parcel fix and building hold
+const LOT = [[[-78.83, 35.39], [-78.82, 35.39], [-78.82, 35.40], [-78.83, 35.40], [-78.83, 35.39]]];
+const TRACT = [[[-78.85, 35.387], [-78.838, 35.387], [-78.838, 35.393], [-78.85, 35.393], [-78.85, 35.387]]];
+const feat = (altparno, gisacres, improvval, coordinates) => ({ type: "Feature", properties: { altparno, gisacres, improvval, struct: improvval ? "Y" : "N" }, geometry: { type: "Polygon", coordinates } });
+async function withParcels(rows, fn) {
+  const real = globalThis.fetch; const wheres = [];
+  globalThis.fetch = async (url, init) => {
+    const u = new URL(url);
+    if (u.hostname !== "services.nconemap.gov" || !u.pathname.includes("NC1Map_Parcels")) return real(url, init);
+    const w = u.searchParams.get("where"); wheres.push(w);
+    const m = w.match(/gisacres BETWEEN ([\d.]+) AND ([\d.]+)/);
+    const hit = rows.filter((f) => !m || (f.properties.gisacres >= +m[1] && f.properties.gisacres <= +m[2]) || f.properties.altparno === "100549 0323");
+    return new Response(JSON.stringify({ type: "FeatureCollection", features: hit.slice(0, Number(u.searchParams.get("resultRecordCount"))) }), { status: 200 });
+  };
+  try { return await fn(wheres); } finally { globalThis.fetch = real; }
+}
+const lots = Array.from({ length: 60 }, (_, i) => feat(`100549 0323 ${i + 1}`, 0.25, 200000, LOT));
+const FACTS_ID = "recFACTS000000001";
+const wrongLead = () => ({ State: "NC", County: "Harnett", "APN / Parcel ID": "100549 0323", Acres: 127.38, Status: "New lead", "Road Frontage (ft)": 1811, Access: "Paved road", "Water Present": true, "Buildings on Map": 5,
+  "Parcel Shape": JSON.stringify({ rings: LOT, source: "NC OneMap parcels", notes: [] }), "Facts Source": "Auto 2026-12-28: nothing found. The closest parcel with this number is 42.15 acres (your list says 127.38), so it may be a different parcel: check the parcel number.\nSet by you: Access" });
+
+test("parcel search: the real tract is found behind 60 split-off lots, and the wrong parcel's facts are cleared", async () => {
+  setUser({ id: "m1", email: "boss@example.com", roles: ["manager"] });
+  assert.equal(needsFacts(wrongLead(), "2026-12-29"), true);
+  await withParcels([...lots, feat("100549 0323 02", 42.15, 6886924, LOT), feat("100549 0323", 127.38, 0, TRACT)], async (wheres) => {
+    db.tbl95ljz29pzmCOYU[FACTS_ID] = wrongLead();
+    const r = await call(`facts/${FACTS_ID}`, { method: "POST" }); assert.equal(r.status, 200);
+    const f = db.tbl95ljz29pzmCOYU[FACTS_ID];
+    assert.match(wheres[0], /altparno LIKE '100549%0323'/);
+    assert.deepEqual(JSON.parse(f["Parcel Shape"]).rings, TRACT);
+    assert.equal(f["Road Frontage (ft)"], null); assert.equal(f["Water Present"], null); assert.equal(f["Buildings on Map"], null);
+    assert.equal(f.Access, "Paved road", "facts you set stay");
+  });
+});
+test("parcel search: when only a wrong-size parcel exists, its outline and facts come off the lead, once", async () => {
+  setUser({ id: "m1", email: "boss@example.com", roles: ["manager"] });
+  const real = globalThis.fetch;
+  globalThis.fetch = async (url, init) => new URL(url).pathname.includes("NC1Map_Parcels") ? new Response(JSON.stringify({ features: [feat("100549 0323 02", 42.15, 1, LOT)] }), { status: 200 }) : real(url, init);
+  try {
+    db.tbl95ljz29pzmCOYU[FACTS_ID] = wrongLead();
+    assert.equal((await call(`facts/${FACTS_ID}`, { method: "POST" })).status, 200);
+    const f = db.tbl95ljz29pzmCOYU[FACTS_ID];
+    assert.equal(f["Parcel Shape"], null); assert.equal(f["Road Frontage (ft)"], null); assert.equal(f.Access, "Paved road");
+    assert.equal(needsFacts(f, "2026-12-30"), false);
+  } finally { globalThis.fetch = real; }
+});
+test("buildings: those leads stay out of skip trace until you OK them", async () => {
+  setUser({ id: "m1", email: "boss@example.com", roles: ["manager"] });
+  const A = "recPARCEL0000000A", B = "recPARCEL0000000B", OA = "recOWNER00000000A", OB = "recOWNER00000000B";
+  db.tbl95ljz29pzmCOYU = { [A]: { Status: "New lead", "APN / Parcel ID": "1", Owner: [OA], "Buildings on Map": 2, "Facts Source": "Auto 2026-12-27: USA Structures." }, [B]: { Status: "New lead", "APN / Parcel ID": "2", Owner: [OB] } };
+  db.tblG2XwXNuby6fU8W = { [OA]: { "Owner Name": "A" }, [OB]: { "Owner Name": "B" } };
+  let c = await (await call("skiptrace/candidates")).json();
+  assert.deepEqual(c, { parcelIds: [B], held: 1 });
+  tracerfyCalls = [];
+  const s = await (await call("skiptrace", { method: "POST", body: { parcelIds: [A] } })).json();
+  assert.equal(s.results[0].status, "Skipped"); assert.equal(s.credits, 0); assert.equal(tracerfyCalls.length, 0);
+  assert.equal((await call(`parcels/${A}`, { method: "PATCH", body: { "Buildings on Map": 2 } })).status, 200);
+  const f = db.tbl95ljz29pzmCOYU[A];
+  assert.match(f["Facts Source"], /^Auto 2026-12-27.*\nSet by you: Buildings on Map$/); assert.equal(f["Buildings on Map"], 2);
+  c = await (await call("skiptrace/candidates")).json();
+  assert.deepEqual(c, { parcelIds: [A, B], held: 0 });
+});
