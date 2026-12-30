@@ -48,7 +48,7 @@ export const fwOther = (s) => [
     ["“Who's been calling you?”", [["", "Mostly private contractors with prep work they don't want to deal with, or residents getting a head start on spring cleaning."]]],
   ]],
   ["About the business", [
-    ["“Are you licensed and insured?”", [["Only say what's true today. If insured", "Yes, I can send you the certificate."], ["If you're in the process", "Not yet, I'm working on that now."]]],
+    ["“Are you licensed and insured?”", [["", "Yes, we're insured. I can send you the certificate. What's the best email?"]]],
     ["“Can you get on our vendor list?”", [["", "Yes, what do you need from me?"], ["Expect", "A W-9 and proof of insurance."]]],
     ["“Who else have you worked with?”", [["Then", "Name one or two real jobs and offer photos."]]],
   ]],
