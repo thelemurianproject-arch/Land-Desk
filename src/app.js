@@ -343,7 +343,7 @@ function fwNewView() {
   let extra = {}, run = 0, links = [];
   const say = h("p", { class: "muted", role: "status" }), err = h("div", { class: "form-error" });
   const box = h("textarea", { rows: 5, "aria-label": "Paste the Google profile", placeholder: "Paste the Google profile or its share link here" });
-  const form = h("form", { class: "card" });
+  const form = h("form", { class: "card" }), find = h("div");
   const el = (n) => form.querySelector(`[name="${CSS.escape(n)}"]`);
   // Fill only what's empty or what we filled ourselves, so nothing you typed is ever replaced.
   const auto = {};
@@ -371,7 +371,14 @@ function fwNewView() {
       const r = await api("fwleads/lookup", { method: "POST", body: { website: site } }).catch(() => null);
       if (mine !== run) return; put(r?.site);
       if (r?.site?.["Property Manager"]) note = `Found ${r.site["Property Manager"]} on their website. Double-check the name.`;
-    } else if (link && !el("Phone").value) note = "A link only gives the name, sometimes the address. Copy the text of the profile to get the rest.";
+    } else if (!site && !el("Phone").value && el("Business").value) {
+      say.textContent = "Google links leave out the phone number. Looking for their website…";
+      const r = await api("fwleads/lookup", { method: "POST", body: { name: el("Business").value, address: el("Address").value } }).catch(() => null);
+      if (mine !== run) return; put(r?.found);
+      if (r?.found?.Phone) note = `Phone found on ${new URL(r.found.Website).hostname.replace(/^www\./, "")}. Check it's the right business before you call.`;
+      else if (r?.found?.Website) note = "Found their website, but no phone number on it.";
+    }
+    find.replaceChildren(...(el("Business").value && !el("Phone").value ? [h("a", { class: "btn wide", target: "_blank", rel: "noopener noreferrer", href: `https://www.google.com/search?q=${encodeURIComponent([el("Business").value, el("Address").value || "Florida", "phone number"].join(" "))}` }, "Look up the number on Google"), h("p", { class: "muted" }, "Copy the number there, then paste it into Phone below.")] : []));
     report(note);
   };
   box.addEventListener("paste", (e) => {
@@ -391,8 +398,8 @@ function fwNewView() {
   });
   mount(shell("", fwBack(), h("div", { class: "pagehead" }, h("h1", {}, "Add a lead")),
     h("div", { class: "card pastebox" }, h("h3", {}, "Paste the Google profile"),
-      h("p", { class: "muted" }, "On Google, select the business's details, from its name down to its phone number. Copy, then paste here."),
-      box, h("button", { class: "btn wide", type: "button", onclick: read }, "Fill in the details"), say),
+      h("p", { class: "muted" }, "Paste the share link, or copy the business's details from its name down to its phone number. The copied details are the surest way to get the phone."),
+      box, h("button", { class: "btn wide", type: "button", onclick: read }, "Fill in the details"), say, find),
     form));
 }
 

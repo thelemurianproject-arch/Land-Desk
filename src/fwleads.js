@@ -52,6 +52,9 @@ export function readGoogleUrl(u) {
   const out = {};
   let x; try { x = new URL(u); } catch { return out; }
   if (!isGoogle(u)) return out;
+  // Google sometimes parks the real link inside another one, and share.google puts a code where the name should be.
+  const inner = x.searchParams.get("continue"); if (inner) return readGoogleUrl(inner);
+  if (/^\/share\.google/.test(x.pathname)) return out;
   const place = x.pathname.match(/\/maps\/place\/([^/@]+)/);
   let s = "";
   if (place) { try { s = decodeURIComponent(place[1].replace(/\+/g, " ")); } catch { s = ""; } }

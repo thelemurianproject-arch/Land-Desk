@@ -1266,6 +1266,34 @@ test("Fieldwork lookup: opens share links, reads the website, refuses private ad
   } finally { globalThis.fetch = real; }
 });
 
+test("Fieldwork: a bare Google link finds the phone on the business's own website, and never a look-alike's", async () => {
+  setUser({ id: "m1", email: "boss@example.com", roles: ["manager"] });
+  const real = globalThis.fetch;
+  const web = (b) => new Response(b, { status: 200, headers: { "content-type": "text/html" } });
+  let sites = {};
+  globalThis.fetch = async (url, init) => {
+    const u = new URL(url);
+    if (u.hostname.includes("airtable")) return real(url, init);
+    if (u.hostname === "share.google") return new Response(null, { status: 302, headers: { location: "https://www.google.com/share.google?q=Abc123Code" } });
+    if (u.pathname === "/share.google") return new Response(null, { status: 302, headers: { location: "https://www.google.com/search?q=Sample+Oaks+Apartments&kgmid=/g/1" } });
+    return sites[u.hostname] ? web(sites[u.hostname]) : new Response("", { status: 404 });
+  };
+  try {
+    const go = async (body) => (await call("fwleads/lookup", { method: "POST", body })).json();
+    assert.deepEqual((await go({ link: "https://share.google/Abc123Code" })).link, { Business: "Sample Oaks Apartments" });
+    sites = { "sampleoaks.com": '<title>Sample Oaks | Tampa, FL</title><a href="tel:+18005550100">x</a><a href="tel:8135550171">Call</a>' };
+    assert.deepEqual((await go({ name: "Sample Oaks Apartments" })).found, { Website: "https://sampleoaks.com/", Phone: "(813) 555-0171" });
+    assert.equal((await go({ name: "Sample Oaks Apartments", address: "100 N Sample Ave, Tampa, FL 33604" })).found.Phone, "(813) 555-0171");
+    assert.deepEqual((await go({ name: "Sample Oaks Apartments", address: "9 Elm St, Ocala, FL 34470" })).found, {});
+    sites = { "sampleoaks.com": '<title>Sample Oaks | Austin, TX</title><a href="tel:5125550171">Call</a>' };
+    assert.deepEqual((await go({ name: "Sample Oaks Apartments" })).found, {});
+    sites = { "hoffman.com": '<title>Hoffman Industries</title>Tampa, FL <a href="tel:8135550171">Call</a>' };
+    assert.deepEqual((await go({ name: "Hoffman Realty" })).found, {});
+    sites = { "sampleoaks.com": '<title>Oak furniture</title>Tampa, FL <a href="tel:8135550171">Call</a>' };
+    assert.deepEqual((await go({ name: "Sample Oaks Apartments" })).found, {});
+  } finally { globalThis.fetch = real; }
+});
+
 // ---- wrong-parcel fix and building hold
 const LOT = [[[-78.83, 35.39], [-78.82, 35.39], [-78.82, 35.40], [-78.83, 35.40], [-78.83, 35.39]]];
 const TRACT = [[[-78.85, 35.387], [-78.838, 35.387], [-78.838, 35.393], [-78.85, 35.393], [-78.85, 35.387]]];

@@ -22,7 +22,7 @@ import {
 import { runMail, findDueMail, mailMonthUsed } from "../../lib/mailrun.mts";
 import { parsePhones, phonesFor, markPhone } from "../../src/otherphones.js";
 import { buildingHold } from "../../src/buildings.js";
-import { FW_FIELDS, readLink, readWebsite, leadKey } from "../../lib/fieldwork.mts";
+import { FW_FIELDS, readLink, readWebsite, findBusiness, leadKey } from "../../lib/fieldwork.mts";
 import { cleanRow, dupKey, type CleanRow } from "../../lib/importlead.mts";
 import {
   CALLER_READ, PARCEL_EDITABLE, OWNER_EDITABLE, BUYER_EDITABLE,
@@ -657,8 +657,8 @@ export default async (req: Request, context: Context) => {
       if (!id && method === "GET") return json({ records: await list(T.fieldwork, { sort: [{ field: "Business" }] }) });
       if (id === "lookup" && method === "POST") {
         const b = await body(req);
-        const [link, site] = await Promise.all([b.link ? readLink(String(b.link)) : {}, b.website ? readWebsite(String(b.website)) : {}]);
-        return json({ link, site });
+        const [link, site, found] = await Promise.all([b.link ? readLink(String(b.link)) : {}, b.website ? readWebsite(String(b.website)) : {}, b.name ? findBusiness(String(b.name), String(b.address || "")) : {}]);
+        return json({ link, site, found });
       }
       const fwInput = async () => {
         const f = pick(await body(req), FW_FIELDS);
