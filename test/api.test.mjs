@@ -32,7 +32,7 @@ function reset() {
 }
 let tracerfyCalls = [];
 const tracerfyReplies = {
-  "/v1/api/trace/parcel/lookup/": (b) => ({ parcel_id: b.parcel_id, hit: true, credits_deducted: 5, persons: [
+  "/v1/api/trace/parcel/lookup/": (b) => b.parcel_id === "MISS 1" ? { parcel_id: b.parcel_id, hit: false, credits_deducted: 0, persons: [] } : ({ parcel_id: b.parcel_id, hit: true, credits_deducted: 5, persons: [
     { full_name: "Jane Doe", property_owner: true, deceased: true, litigator: false,
       mailing_address: { street: "1 Elm St", city: "Tampa", state: "FL", zip: "33601" },
       phones: [ { number: "8135550100", type: "Landline", dnc: false, tcpa: false, rank: 1 },
@@ -40,6 +40,13 @@ const tracerfyReplies = {
                 { number: "8135550122", type: "Mobile", dnc: true, tcpa: false, rank: 3 } ],
       emails: [ { email: "jane@example.com", rank: 1 } ] },
     { full_name: "John Doe", property_owner: false, phones: [] } ] }),
+  "/v1/api/trace/lookup/": (b) => {
+    const one = (x) => x.address === "3316 Trenton St" && x.find_owner
+      ? { hit: true, credits_deducted: 5, persons: [{ full_name: "William Young", property_owner: true, mailing_address: { street: "3316 Trenton St", city: "Florence", state: "SC", zip: "29501" },
+          phones: [{ number: "8435550166", type: "Mobile", dnc: false, tcpa: false, rank: 1 }], emails: [] }] }
+      : { hit: false, credits_deducted: 0, persons: [] };
+    return Array.isArray(b) ? b.map(one) : one(b);
+  },
   "/v2/api/dnc/lookup/": (b) => {
     const one = (x) => ({ phone: x.phone, hit: true, national_dnc: x.phone === "8135550111", state_dnc: false, litigator: false, is_clean: x.phone !== "8135550111", credits_deducted: 5 });
     return Array.isArray(b) ? b.map(one) : one(b);
@@ -340,7 +347,7 @@ test("import refuses oversized batches", async () => {
 });
 
 // ---------- skip-trace agent ----------
-import { splitAddress, splitName, buildQuery, pickPerson, decide } from "../lib/skiptrace.mts";
+import { splitAddress, splitName, buildQuery, buildQueries, isOrg, pickPerson, decide } from "../lib/skiptrace.mts";
 
 test("skip-trace helpers", () => {
   assert.deepEqual(splitAddress("12 Oak Rd, Smithfield, NC 27577"), { address: "12 Oak Rd", city: "Smithfield", state: "NC", zip: "27577" });
@@ -392,6 +399,50 @@ test("skip trace picks a clean number, blocks nothing it shouldn't, never clears
   assert.equal(out.credits, 15);
   const log = Object.values(db.tblWhQs6qC0bMcsUI);
   assert.equal(log[0]["Credits Used"], 15);
+});
+
+test("skip trace goes deeper when the parcel search finds no one: a church's mailing address", async () => {
+  setUser({ id: "u2", email: "boss@example.com", roles: ["manager"] });
+  tracerfyCalls = [];
+  db.tblWhQs6qC0bMcsUI = {};
+  db.tbl95ljz29pzmCOYU.recCHURCHAAAAAAAA = { "Parcel Label": "Church land", "APN / Parcel ID": "MISS 1", County: "Harnett", State: "NC", Status: "New lead", Owner: ["recOCHURCHAAAAAAA"] };
+  db.tblG2XwXNuby6fU8W.recOCHURCHAAAAAAA = { "Owner Name": "NEW CHRIST CHURCH OF DELIVERENCE AND VICTORY", "Owner Type": "LLC / company", "Mailing Address": "3316 Trenton St, Florence SC 29501-7340", "DNC Status": "Not checked" };
+  const r = await call("skiptrace", { method: "POST", body: { parcelIds: ["recCHURCHAAAAAAAA"] } });
+  assert.equal(r.status, 200);
+  const out = await r.json();
+  assert.equal(out.results[0].status, "Clean - needs approval");
+  const o = db.tblG2XwXNuby6fU8W.recOCHURCHAAAAAAA;
+  assert.equal(o.Phone, "(843) 555-0166");
+  assert.equal(o["DNC Status"], "Not checked"); // still waits for the manager
+  assert.match(o["Motivation Notes"], /William Young by searching the owner of 3316 Trenton St, Florence/);
+  // the owner of the mailing address first (never a name search for a church); it found someone,
+  // so the parcel search never ran
+  const paths = tracerfyCalls.map((c) => c.path);
+  assert.deepEqual(paths, ["/v1/api/trace/lookup/", "/v2/api/dnc/lookup/"]);
+  assert.equal(tracerfyCalls[0].body.find_owner, true);
+  assert.equal(tracerfyCalls[0].body.zip, "29501");
+  assert.equal(out.credits, 10);
+});
+
+test("search ladder, organisation owners and addresses", async () => {
+  // a person with a mailing address: name search misses, owner-of-address misses, then the parcel
+  setUser({ id: "u2", email: "boss@example.com", roles: ["manager"] });
+  tracerfyCalls = [];
+  db.tbl95ljz29pzmCOYU.recPERSONAAAAAAAA = { "Parcel Label": "P", "APN / Parcel ID": "77", County: "Harnett", State: "NC", Status: "New lead", Owner: ["recOPERSONAAAAAAA"] };
+  db.tblG2XwXNuby6fU8W.recOPERSONAAAAAAA = { "Owner Name": "SMITH JOHN", "Mailing Address": "1 Main St, Dunn, NC 28334", "DNC Status": "Not checked" };
+  const rr = await (await call("skiptrace", { method: "POST", body: { parcelIds: ["recPERSONAAAAAAAA"] } })).json();
+  assert.deepEqual(tracerfyCalls.filter((c) => !c.path.includes("dnc")).map((c) => c.path === "/v1/api/trace/parcel/lookup/" ? "parcel" : c.body.find_owner ? "owner-of-address" : "by-name"), ["by-name", "owner-of-address", "parcel"]);
+  assert.equal(rr.results[0].status, "Clean - needs approval");
+  assert.equal(isOrg("NEW CHRIST CHURCH OF DELIVERENCE AND VICTORY"), true);
+  assert.equal(isOrg("SMITH JOHN"), false);
+  assert.equal(isOrg("Jane Doe", "LLC / company"), true);
+  assert.deepEqual(splitAddress("3316 Trenton St, Florence SC 29501-7340"), { address: "3316 Trenton St", city: "Florence", state: "SC", zip: "29501" });
+  const q = buildQueries({ "APN / Parcel ID": "1 2", County: "Harnett", State: "NC", "Location / Address": "60.00 ACS, Cotton" }, { "Owner Name": "SMITH JOHN", "Mailing Address": "1 Main St, Dunn, NC 28334" });
+  assert.deepEqual(q.map((x) => x.kind === "parcel" ? "parcel" : x.find_owner ? "owner-of-address" : "by-name"), ["by-name", "owner-of-address", "parcel"]);
+  const pk = pickPerson({ hit: true, persons: [
+    { full_name: "A", property_owner: false, phones: [{ number: "9195550001", dnc: true }] },
+    { full_name: "B", property_owner: false, phones: [{ number: "9195550002", dnc: false }, { number: "9195550003", dnc: false }] }] });
+  assert.equal(pk.person.full_name, "B"); // most callable numbers wins when no one is listed as owner
 });
 
 test("monthly credit limit stops a run before spending", async () => {

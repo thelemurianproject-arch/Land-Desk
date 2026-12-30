@@ -14,7 +14,7 @@ import { mergeConfig, valueBuyers, factsFrom } from "../../lib/valuation.mts";
 import { parcelStep, landStep, FACT_FIELDS, setByYou, sourceText } from "../../lib/landfacts.mts";
 import {
   SkipConfigError, SkipApiError, skipConfigured, monthlyLimit, MAX_CREDITS_PER_LEAD,
-  lookup, dncCheck, digits as digitsOf, buildQuery, pickPerson, candidates, decide, otherPhonesText, type Query,
+  lookup, dncCheck, digits as digitsOf, buildQueries, pickPerson, candidates, decide, otherPhonesText, type Query,
 } from "../../lib/skiptrace.mts";
 import {
   OutreachError, mailConfigured, mailMonthlyLimit, textingEnabled, textingConfigured, textHoursOK,
@@ -384,7 +384,7 @@ export default async (req: Request, context: Context) => {
         const owners = ownerIds.length ? await list(T.owners, { formula: idFormula(ownerIds) }) : [];
         const ownerById = new Map(owners.map((o) => [o.id, o]));
         const results: any[] = [];
-        const jobs: { parcel: any; owner: any; query: Query }[] = [];
+        const jobs: { parcel: any; owner: any; queries: Query[] }[] = [];
         // Owners who already have a phone (from an uploaded list) only need the Do Not Call check.
         const dncJobs: { parcel: any; owner: any; phone: string }[] = [];
         const seenOwner = new Set<string>();
@@ -399,14 +399,27 @@ export default async (req: Request, context: Context) => {
           const dncNow = o.fields["DNC Status"] || "";
           if (o.fields.Phone && dncNow && dncNow !== "Not checked") { results.push({ parcelId: p.id, label, status: "Skipped", note: "Number already checked" }); continue; }
           if (o.fields.Phone) { seenOwner.add(o.id); dncJobs.push({ parcel: p, owner: o, phone: o.fields.Phone }); continue; }
-          const query = buildQuery(p.fields, o.fields);
-          if (!query) { results.push({ parcelId: p.id, label, status: "Skipped", note: "Needs a parcel ID with county and state, or a full mailing address" }); continue; }
+          const queries = buildQueries(p.fields, o.fields);
+          if (!queries.length) { results.push({ parcelId: p.id, label, status: "Skipped", note: "Needs a parcel ID with county and state, or a full mailing address" }); continue; }
           seenOwner.add(o.id);
-          jobs.push({ parcel: p, owner: o, query });
+          jobs.push({ parcel: p, owner: o, queries });
         }
         let credits = 0, hits = 0;
-        const resps = jobs.length ? await lookup(jobs.map((j) => j.query)) : [];
-        const picks = resps.map((r) => { credits += Number(r?.credits_deducted) || 0; return pickPerson(r); });
+        // Search in rounds: every lead's first search together, then a deeper search only for the
+        // leads that still have no one with a phone number.
+        const picks: any[] = new Array(jobs.length).fill(null);
+        const how: string[] = new Array(jobs.length).fill("");
+        const HOW = (q: Query) => q.kind === "parcel" ? "parcel number" : q.find_owner ? `owner of ${q.address}, ${q.city}` : "owner's name and mailing address";
+        for (let round = 0; round < 3; round++) {
+          const todo = jobs.map((j, i) => i).filter((i) => !picks[i]?.phones?.length && jobs[i].queries[round]);
+          if (!todo.length) break;
+          const resps = await lookup(todo.map((i) => jobs[i].queries[round]));
+          todo.forEach((i, k) => {
+            credits += Number(resps[k]?.credits_deducted) || 0;
+            const pk = pickPerson(resps[k]);
+            if (pk && (pk.phones.length || !picks[i])) { picks[i] = pk; how[i] = HOW(jobs[i].queries[round]); }
+          });
+        }
         const checks = await dncCheck([...picks.flatMap((pk) => candidates(pk)), ...dncJobs.map((j) => j.phone)]);
         for (const c of checks.values()) credits += Number(c?.credits_deducted) || 0;
         const ownerUpdates: { id: string; fields: Record<string, any> }[] = [];
@@ -430,6 +443,7 @@ export default async (req: Request, context: Context) => {
           if (m?.street && !of["Mailing Address"]) f["Mailing Address"] = [m.street, m.city, [m.state, m.zip].filter(Boolean).join(" ")].filter(Boolean).join(", ");
           const notes: string[] = [];
           if (pk?.person?.deceased) notes.push("Skip trace: owner may be deceased.");
+          if (pk?.person && how[i] && how[i] !== "parcel number") notes.push(`Skip trace found ${pk.person.full_name || [pk.person.first_name, pk.person.last_name].filter(Boolean).join(" ") || "a contact"} by searching the ${how[i]}${pk.person.property_owner ? "" : " (not listed as the owner: confirm who they are on the call)"}.`);
           if (pk?.others?.length) notes.push(`Skip trace also found: ${pk.others.join(", ")}.`);
           if (notes.length) f["Motivation Notes"] = [of["Motivation Notes"], `${etToday}: ${notes.join(" ")}`].filter(Boolean).join("\n");
           ownerUpdates.push({ id: j.owner.id, fields: f });
