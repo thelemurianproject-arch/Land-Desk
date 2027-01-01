@@ -2,7 +2,7 @@ import { setTour, tourOn, tourAfterRender, stopTour } from "./tour.js";
 import { cltAssess, cltApproved, CLT_SUGGEST_AT } from "./clt.js";
 import { RULES, TRACKS, VOICEMAIL, DISCOVERY, OBJECTIONS, trackKey, fill } from "./scripts.js";
 import { FW_OPENER, fwMain, fwOther, season } from "./fieldwork.js";
-import { buildingHold } from "./buildings.js";
+import { buildingHold, buildingPending } from "./buildings.js";
 import { FW_STATUSES, parseProfile, formatPhone } from "./fwleads.js";
 import { parseCSV, TARGETS, autoMap, buildRows } from "./importer.js";
 
@@ -551,11 +551,11 @@ function pillClass(s) { s = String(s || ""); return s === "READY" ? "green" : s.
 
 // ---------- Leads: simple cards, one row of filters
 const LEAD_FILTERS = [
-  ["all", "All", () => true],
+  ["all", "All", (f) => !buildingHold(f) || CLOSED.includes(f.Status)],
   ["ready", "Ready to call", (f) => f["Dial Status"] === "READY"],
   ["interested", "Interested", (f) => f["Last Call Outcome"] === "Interested - send to manager" || ["Negotiating", "Under contract"].includes(f.Status)],
   ["new", "New", (f) => ["New lead", "Researching"].includes(f.Status)],
-  ["building", "Check building", (f) => !CLOSED.includes(f.Status) && !!buildingHold(f)],
+  ["building", "Has a building", (f) => !CLOSED.includes(f.Status) && !!buildingHold(f)],
   ["closed", "Closed", (f) => CLOSED.includes(f.Status)],
 ];
 const CLOSED = ["Assigned to buyer", "Acquired for CLT", "Dead / pass"];
@@ -920,9 +920,11 @@ async function leadView(id) {
     if (f.Status === "Negotiating") return btn("Mark under contract", () => setStatus("Under contract"), "When the purchase agreement is signed");
     if (f["Last Call Outcome"] === "Interested - send to manager") return btn("Start negotiating", () => setStatus("Negotiating"), "Call them within one business day");
     const held = buildingHold(f);
-    if (held && (!o.Phone || !o["DNC Status"] || o["DNC Status"] === "Not checked")) return [h("p", { class: "small warn mid" }, `${held} Look at the satellite view before you spend skip-trace credits.`),
+    if (held && (!o.Phone || !o["DNC Status"] || o["DNC Status"] === "Not checked")) return [h("p", { class: "small warn mid" }, `Left out automatically: ${held} It won't be skip traced. If that's wrong (only a shed, or the building is gone), you can keep it.`),
       h("div", { class: "row2" }, h("a", { class: "btn", href: `#/map/${id}` }, "See the map"),
-        h("button", { class: "btn primary", type: "button", onclick: async (e) => { const b = e.currentTarget; b.disabled = true; try { await api(`parcels/${id}`, { method: "PATCH", body: { "Buildings on Map": Number(f["Buildings on Map"]) || 0 } }); parcelsCache = null; ownerWork = null; toast("OK. This lead can be skip traced now."); leadView(id); } catch (x) { toast(x.message, "bad"); b.disabled = false; } } }, "It's OK, keep this lead"))];
+        h("button", { class: "btn primary", type: "button", onclick: async (e) => { const b = e.currentTarget; b.disabled = true; try { await api(`parcels/${id}`, { method: "PATCH", body: { "Buildings on Map": Number(f["Buildings on Map"]) || 0 } }); parcelsCache = null; ownerWork = null; toast("Kept. This lead can be skip traced now."); leadView(id); } catch (x) { toast(x.message, "bad"); b.disabled = false; } } }, "No building: keep this lead"))];
+    const pend = buildingPending(f);
+    if (pend && !o.Phone) return [h("p", { class: "muted mid" }, `${pend} It's skip traced once the land is confirmed empty.`)];
     if (!o.Phone) return btn("Find their phone number", async () => { const n = await runSkipTrace([id], stepOut); if (n) leadView(id); }, "Skip trace, then a Do Not Call check");
     if (o["Skip Trace Status"] === "Clean - needs approval" && o["DNC Status"] !== "Clear") return btn("Approve this number", async () => {
       await api(`owners/${owner.id}`, { method: "PATCH", body: { "DNC Status": "Clear" } });
@@ -1445,7 +1447,8 @@ function ownerPane(w, key, q, shown, more, go) {
   }
   if (key === "check") {
     const ids = cand?.parcelIds || [];
-    if (cand?.held) action.append(h("div", { class: "card actioncard" }, h("p", {}, `${fmtNum(cand.held)} ${cand.held === 1 ? "owner is" : "owners are"} left out of skip trace because there's a building on their land.`), h("a", { class: "btn wide", href: "#/leads?f=building", onclick: () => { leadsState.f = "building"; if (location.hash === "#/leads?f=building") leadsView(); } }, "Check those leads")));
+    if (cand?.held) action.append(h("div", { class: "card actioncard" }, h("p", {}, `${fmtNum(cand.held)} ${cand.held === 1 ? "owner was" : "owners were"} left out automatically because there's a building on their land.`), h("a", { class: "btn wide", href: "#/leads?f=building", onclick: () => { leadsState.f = "building"; if (location.hash === "#/leads?f=building") leadsView(); } }, "See them")));
+    if (cand?.checking) action.append(h("p", { class: "muted small" }, `${fmtNum(cand.checking)} more ${cand.checking === 1 ? "is" : "are"} still being checked for buildings and will show up here when the land is confirmed empty.`));
     if (!st?.configured) action.append(h("div", { class: "card actioncard" }, h("p", {}, "To find phone numbers and check Do Not Call lists, add your Tracerfy key in Netlify (TRACERFY_API_KEY).")));
     else if (ids.length) {
       const out = h("div");

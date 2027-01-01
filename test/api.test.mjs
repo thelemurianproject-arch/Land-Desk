@@ -169,6 +169,9 @@ const call = (path, opts = {}) => handler(new Request(`https://app.test/api/${pa
 
 beforeEach(reset);
 
+// Land checked for buildings (the footprint map answered, nothing found), as the background lookup leaves it.
+function markChecked() { for (const r of Object.values(db.tbl95ljz29pzmCOYU)) if (!r["Facts Source"]) r["Facts Source"] = "Auto 2026-12-30: NC OneMap parcels, USA Structures."; }
+
 test("not logged in: queue is refused", async () => {
   setUser(null);
   const r = await call("queue");
@@ -405,7 +408,7 @@ test("skip trace goes deeper when the parcel search finds no one: a church's mai
   setUser({ id: "u2", email: "boss@example.com", roles: ["manager"] });
   tracerfyCalls = [];
   db.tblWhQs6qC0bMcsUI = {};
-  db.tbl95ljz29pzmCOYU.recCHURCHAAAAAAAA = { "Parcel Label": "Church land", "APN / Parcel ID": "MISS 1", County: "Harnett", State: "NC", Status: "New lead", Owner: ["recOCHURCHAAAAAAA"] };
+  db.tbl95ljz29pzmCOYU.recCHURCHAAAAAAAA = { "Parcel Label": "Church land", "APN / Parcel ID": "MISS 1", County: "Harnett", State: "NC", Status: "New lead", Owner: ["recOCHURCHAAAAAAA"], "Facts Source": "Auto 2026-12-30: NC OneMap parcels, USA Structures." };
   db.tblG2XwXNuby6fU8W.recOCHURCHAAAAAAA = { "Owner Name": "NEW CHRIST CHURCH OF DELIVERENCE AND VICTORY", "Owner Type": "LLC / company", "Mailing Address": "3316 Trenton St, Florence SC 29501-7340", "DNC Status": "Not checked" };
   const r = await call("skiptrace", { method: "POST", body: { parcelIds: ["recCHURCHAAAAAAAA"] } });
   assert.equal(r.status, 200);
@@ -428,7 +431,7 @@ test("search ladder, organisation owners and addresses", async () => {
   // a person with a mailing address: name search misses, owner-of-address misses, then the parcel
   setUser({ id: "u2", email: "boss@example.com", roles: ["manager"] });
   tracerfyCalls = [];
-  db.tbl95ljz29pzmCOYU.recPERSONAAAAAAAA = { "Parcel Label": "P", "APN / Parcel ID": "77", County: "Harnett", State: "NC", Status: "New lead", Owner: ["recOPERSONAAAAAAA"] };
+  db.tbl95ljz29pzmCOYU.recPERSONAAAAAAAA = { "Parcel Label": "P", "APN / Parcel ID": "77", County: "Harnett", State: "NC", Status: "New lead", Owner: ["recOPERSONAAAAAAA"], "Facts Source": "Auto 2026-12-30: NC OneMap parcels, USA Structures." };
   db.tblG2XwXNuby6fU8W.recOPERSONAAAAAAA = { "Owner Name": "SMITH JOHN", "Mailing Address": "1 Main St, Dunn, NC 28334", "DNC Status": "Not checked" };
   const rr = await (await call("skiptrace", { method: "POST", body: { parcelIds: ["recPERSONAAAAAAAA"] } })).json();
   assert.deepEqual(tracerfyCalls.filter((c) => !c.path.includes("dnc")).map((c) => c.path === "/v1/api/trace/parcel/lookup/" ? "parcel" : c.body.find_owner ? "owner-of-address" : "by-name"), ["by-name", "owner-of-address", "parcel"]);
@@ -650,6 +653,9 @@ test("workflow: upload → skip trace → approve → call → mail → text, wi
   // 3. Skip trace finds a number; still blocked until the manager approves.
   setUser(boss);
   r = await call("skiptrace/candidates");
+  assert.deepEqual(await r.json(), { parcelIds: [], held: 0, checking: 1 }); // not checked for buildings yet
+  markChecked();
+  r = await call("skiptrace/candidates");
   assert.deepEqual((await r.json()).parcelIds, [PID]);
   r = await call("skiptrace", { method: "POST", body: { parcelIds: [PID] } });
   assert.equal(r.status, 200);
@@ -766,6 +772,7 @@ test("upload with phones: only a Do Not Call check runs, flagged numbers are blo
   assert.equal(imp.parcelIds.length, 2);
   // the fake numbers owners/parcels with short ids; the import response carries the ids the browser uses
   tracerfyCalls = [];
+  markChecked();
   const r = await call("skiptrace", { method: "POST", body: { parcelIds: imp.parcelIds } });
   assert.equal(r.status, 200, await r.clone().text());
   const out = await r.json();
@@ -778,6 +785,7 @@ test("upload with phones: only a Do Not Call check runs, flagged numbers are blo
   assert.equal(owners.find((o) => o["Owner Name"] === "Ann Lee")["DNC Status"], "Not checked"); // still needs your tap
   // second run doesn't pay again
   tracerfyCalls = [];
+  markChecked();
   await call("skiptrace", { method: "POST", body: { parcelIds: imp.parcelIds } });
   assert.equal(tracerfyCalls.length, 0); // Ann waits for approval, Bo is already flagged
 });
@@ -977,7 +985,7 @@ test("land facts API: looks up a parcel, keeps your edits, and reprices from the
   assert.equal(f.Cover, "Mature timber"); assert.ok(f["Wet Ground %"] >= 25 && f["Wet Ground %"] <= 42, String(f["Wet Ground %"]));
   assert.equal(f["Flood Zone"], true); assert.ok(f["Substation Miles"] > 0.8 && f["Substation Miles"] < 1.0, String(f["Substation Miles"]));
   assert.ok(Math.abs(f.Latitude - 35.4018) < 0.001);
-  assert.match(f["Facts Source"], /^Auto \d{4}-\d\d-\d\d: NC OneMap parcels, FEMA flood map, USGS land cover, Census roads, USGS streams, USA Structures, NC water and sewer map \(2004\), USGS protected areas, OpenStreetMap power/);
+  assert.match(f["Facts Source"], /^Auto \d{4}-\d\d-\d\d: NC OneMap parcels, FEMA flood map, USGS land cover, Census roads, USGS streams, USA Structures \(300\+ sq ft\), NC water and sewer map \(2004\), USGS protected areas, OpenStreetMap power/);
   assert.equal(f["Buildings on Map"], 1); assert.match(f["Facts Source"], /building map shows a building on this parcel/);
   assert.equal(f["Sewer & Water"], "Public water only"); assert.equal(f["Utilities Nearby"], true);
   assert.match(f["Facts Source"], /Inside the Harnett County Public Utilities water service area \(no public sewer\) on the state's 2004 map/);
@@ -1098,7 +1106,8 @@ test("walk-away protects only your lowest fee; the opening offer leaves room for
   assert.equal(b["Max Offer"] - a["Max Offer"], 10000);
 });
 
-import { findParcel, parcelStep } from "../lib/landfacts.mts";
+import { findParcel, parcelStep, countyBuilding, ringSqft } from "../lib/landfacts.mts";
+import { buildingPending } from "../src/buildings.js";
 import { needsFacts } from "../lib/factsrun.mts";
 test("land facts: Johnston PINs, wrong-parcel guard, and which leads get looked up again", async () => {
   const j = await findParcel({ State: "NC", County: "Johnston", "APN / Parcel ID": "272000-19-1441", Acres: 31 });
@@ -1391,13 +1400,18 @@ test("parcel search: when only a wrong-size parcel exists, its outline and facts
     assert.equal(needsFacts(f, "2026-12-30"), false);
   } finally { globalThis.fetch = real; }
 });
-test("buildings: those leads stay out of skip trace until you OK them", async () => {
+test("buildings: those leads are left out of skip trace automatically, and unchecked land waits", async () => {
   setUser({ id: "m1", email: "boss@example.com", roles: ["manager"] });
   const A = "recPARCEL0000000A", B = "recPARCEL0000000B", OA = "recOWNER00000000A", OB = "recOWNER00000000B";
-  db.tbl95ljz29pzmCOYU = { [A]: { Status: "New lead", "APN / Parcel ID": "1", Owner: [OA], "Buildings on Map": 2, "Facts Source": "Auto 2026-12-27: USA Structures." }, [B]: { Status: "New lead", "APN / Parcel ID": "2", Owner: [OB] } };
-  db.tblG2XwXNuby6fU8W = { [OA]: { "Owner Name": "A" }, [OB]: { "Owner Name": "B" } };
+  const C = "recPARCEL0000000C", OC = "recOWNER00000000C";
+  db.tbl95ljz29pzmCOYU = { [A]: { Status: "New lead", "APN / Parcel ID": "1", Owner: [OA], "Buildings on Map": 2, "Facts Source": "Auto 2026-12-27: USA Structures." },
+    [B]: { Status: "New lead", "APN / Parcel ID": "2", Owner: [OB], "Facts Source": "Auto 2026-12-27: NC OneMap parcels, USA Structures." },
+    [C]: { Status: "New lead", "APN / Parcel ID": "3", Owner: [OC] } }; // not looked up yet
+  db.tblG2XwXNuby6fU8W = { [OA]: { "Owner Name": "A" }, [OB]: { "Owner Name": "B" }, [OC]: { "Owner Name": "C" } };
   let c = await (await call("skiptrace/candidates")).json();
-  assert.deepEqual(c, { parcelIds: [B], held: 1 });
+  assert.deepEqual(c, { parcelIds: [B], held: 1, checking: 1 });
+  const sc = await (await call("skiptrace", { method: "POST", body: { parcelIds: [C] } })).json();
+  assert.equal(sc.results[0].status, "Skipped"); assert.match(sc.results[0].note, /Still checking this land for buildings/);
   tracerfyCalls = [];
   const s = await (await call("skiptrace", { method: "POST", body: { parcelIds: [A] } })).json();
   assert.equal(s.results[0].status, "Skipped"); assert.equal(s.credits, 0); assert.equal(tracerfyCalls.length, 0);
@@ -1405,7 +1419,21 @@ test("buildings: those leads stay out of skip trace until you OK them", async ()
   const f = db.tbl95ljz29pzmCOYU[A];
   assert.match(f["Facts Source"], /^Auto 2026-12-27.*\nSet by you: Buildings on Map$/); assert.equal(f["Buildings on Map"], 2);
   c = await (await call("skiptrace/candidates")).json();
-  assert.deepEqual(c, { parcelIds: [A, B], held: 0 });
+  assert.deepEqual(c, { parcelIds: [A, B], held: 0, checking: 1 });
+});
+test("building checks: county records, sheds and the footprint map", () => {
+  assert.equal(countyBuilding({ struct: "N", improv: 2500, use: "AGRICULTURAL" }), false); // a well or fence
+  assert.equal(countyBuilding({ improv: 85000 }), true);
+  assert.equal(countyBuilding({ use: "RURAL HOME SITE - SINGE FAMILY RESIDENTIAL" }), true);
+  assert.equal(countyBuilding({ use: "VACANT RESIDENTIAL" }), false);
+  assert.equal(countyBuilding({ count: 1 }), true); // Florida's building count
+  const d = 0.0001; // about 36 x 30 ft
+  assert.ok(Math.abs(ringSqft([[-78.6, 35.5], [-78.6 + d, 35.5], [-78.6 + d, 35.5 + d], [-78.6, 35.5 + d], [-78.6, 35.5]]) - 1062) < 40);
+  assert.equal(buildingPending({ "Facts Source": "Auto 2026-12-30: NC OneMap parcels, USA Structures." }), "");
+  assert.match(buildingPending({ "Facts Source": "Auto 2026-12-30: NC OneMap parcels. Buildings: too slow." }), /didn't answer/);
+  assert.equal(needsFacts({ State: "NC", "APN / Parcel ID": "1", Status: "New lead", "Facts Source": "Auto 2026-12-30: NC OneMap parcels, USA Structures. County records show a building on this parcel." }, "2027-01-01"), true);
+  assert.equal(needsFacts({ State: "NC", "APN / Parcel ID": "1", Status: "New lead", "Facts Source": "Auto 2027-01-01: NC OneMap parcels, USA Structures (300+ sq ft). County records show a building on this parcel." }, "2027-01-02"), false);
+  assert.match(buildingPending({ "Facts Source": "Auto 2026-12-30: nothing found. Couldn't find this parcel number on the state parcel map." }), /Couldn't find this parcel/);
 });
 
 // ---- other numbers on the call page

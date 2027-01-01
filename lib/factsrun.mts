@@ -87,11 +87,14 @@ export const needsFacts = (f: Record<string, any>, now = today()) => {
   if (when <= "2026-12-24" && gap && (Number(gap[1]) / Number(gap[2]) < 0.5 || Number(gap[1]) / Number(gap[2]) > 2)) return true; // possibly the wrong parcel
   // Looked up before the building map and water/sewer checks were added (Dec 25, 2026): once more, to fill them in.
   if (when <= "2026-12-26" && !/USA Structures|Buildings: /.test(line) && /USGS land cover|Census roads/.test(line)) return true;
+  // Building checks changed on Dec 31, 2026 (sheds under 300 sq ft ignored, small county improvements ignored,
+  // Florida's building count read for the first time): leads they could change get one more lookup.
+  if (!/300\+ sq ft/.test(line) && (/County records show a building/.test(line) || Number(f["Buildings on Map"]) > 0 || String(f.State || "").toUpperCase() === "FL") && !/nothing found/.test(line)) return true;
   if (when <= "2026-12-24" && /Couldn't find/.test(line) && /^\d{6}-\d{2}-\d{4}/.test(String(f["APN / Parcel ID"]).trim())) return true;
   return false;
 };
 export async function factsCandidates() {
-  const recs = await list(T.parcels, { fields: ["Status", "APN / Parcel ID", "State", "Facts Source", "Date Found"], max: 20000 });
+  const recs = await list(T.parcels, { fields: ["Status", "APN / Parcel ID", "State", "Facts Source", "Date Found", "Buildings on Map"], max: 20000 });
   const fresh = (r: any) => Number(!/^Auto /m.test(String(r.fields["Facts Source"] || ""))); // never looked up goes first
   return recs.filter((r) => needsFacts(r.fields)).sort((a, b) => fresh(b) - fresh(a) || String(b.fields["Date Found"] || "").localeCompare(String(a.fields["Date Found"] || ""))).map((r) => r.id);
 }

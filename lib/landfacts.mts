@@ -155,7 +155,7 @@ export async function findParcel(p: Record<string, any>): Promise<{ rings: Ring[
     // Not the exact number and less than half (or over twice) the acreage: probably a different parcel, so don't use it.
     const ga = Number(pr.gisacres) || 0;
     if (!isPin && !exact(f) && want > 0 && ga > 0 && (ga / want < 0.5 || ga / want > 2)) return { rings: [], acres: ga, source: "NC OneMap parcels", mismatch: true };
-    const building = String(pr.struct || "").toUpperCase() === "Y" || Number(pr.improvval) > 0;
+    const building = countyBuilding({ struct: pr.struct, improv: pr.improvval, use: pr.parusedesc });
     return { rings: ringsFromGeoJSON(f.geometry), acres: Number(pr.gisacres) || undefined, source: "NC OneMap parcels", building, use: String(pr.parusedesc || "").replace(/\s+/g, " ").trim(), owner: pr };
   }
   if (st === "FL" && swfLayer(county)) {
@@ -163,7 +163,7 @@ export async function findParcel(p: Record<string, any>): Promise<{ rings: Ring[
     const j = await getJSON(`${SWF_PARCELS}/${swfLayer(county)}/query?${qs({ where, outFields: "PARNO,WPARNO,OWNNAME,MAILADD,MCITY,MSTATE,MZIP,SITEADD,SCITY,AREANO,DORUSECODE,PARUSEDESC,SALE1_YEAR,NO_BULDNG", returnGeometry: true, outSR: 4326, resultRecordCount: 5, f: "geojson" })}`, {}, 8500);
     const f = j?.features?.[0]; if (!f) return null;
     const pr = flToCommon(f.properties || {});
-    return { rings: ringsFromGeoJSON(f.geometry), acres: Number(pr.gisacres) || undefined, source: "Florida property appraiser parcels", building: pr.improvval > 0, use: String(pr.parusedesc || "").replace(/\s+/g, " ").trim(), owner: pr };
+    return { rings: ringsFromGeoJSON(f.geometry), acres: Number(pr.gisacres) || undefined, source: "Florida property appraiser parcels", building: countyBuilding({ count: pr.NO_BULDNG, use: pr.PARUSEDESC }), use: String(pr.parusedesc || "").replace(/\s+/g, " ").trim(), owner: pr };
   }
   if (st === "FL") {
     const co = flCountyNo(county);
@@ -266,11 +266,27 @@ async function arcPost(url: string, params: Record<string, string>, ms = 7000) {
 }
 const polyParams = (rings: Ring[]) => ({ geometry: JSON.stringify({ rings, spatialReference: { wkid: 4326 } }), geometryType: "esriGeometryPolygon", inSR: "4326", spatialRel: "esriSpatialRelIntersects" });
 // Building footprints whose middle sits inside the parcel (a neighbor's house that only touches the line doesn't count).
+// County records say there's a building: the structure flag, a building count, improvements worth $10,000 or
+// more (smaller amounts are often a well, fence or shed), or a land use that names a home.
+export function countyBuilding(x: { struct?: unknown; count?: unknown; improv?: unknown; use?: unknown }) {
+  const use = String(x.use ?? "").toUpperCase();
+  return String(x.struct ?? "").toUpperCase() === "Y" || Number(x.count) > 0 || Number(x.improv) >= 10000
+    || (/RESIDEN|HOME|DWELL|MOBILE|MANUFACTURED|HOUSE|CONDO|DUPLEX/.test(use) && !/VACANT/.test(use));
+}
+// Footprint area in square feet (a small ring in longitude/latitude).
+export function ringSqft(r: Pt[]) {
+  if (r.length < 3) return 0;
+  const lat = (r.reduce((t, p) => t + p[1], 0) / r.length) * Math.PI / 180, kx = 111320 * Math.cos(lat), ky = 110540;
+  let a = 0;
+  for (let i = 0, j = r.length - 1; i < r.length; j = i++) a += (r[j][0] * kx) * (r[i][1] * ky) - (r[i][0] * kx) * (r[j][1] * ky);
+  return Math.abs(a / 2) * 10.7639;
+}
+// Footprints of 300 sq ft or more inside the parcel: smaller ones are sheds, carports and pump houses.
 export async function buildingsInside(rings: Ring[]): Promise<number> {
   const j = await arcPost(SOURCES.structures, { ...polyParams(rings), outFields: "OBJECTID", returnGeometry: "true", outSR: "4326", maxAllowableOffset: "0.00002", resultRecordCount: "300" });
   return (j?.features || []).filter((f: any) => {
     const r: Pt[] = f.geometry?.rings?.[0] || [];
-    if (!r.length) return false;
+    if (!r.length || ringSqft(r) < 300) return false;
     const mid: Pt = [r.reduce((t, p) => t + p[0], 0) / r.length, r.reduce((t, p) => t + p[1], 0) / r.length];
     return inAny(mid, rings);
   }).length;
@@ -414,7 +430,7 @@ export async function landStep(shape: Shape, state = ""): Promise<LookupResult> 
   } else notes.push(`Roads: ${rd.reason?.message || "no answer"}`);
   if (wt.status === "fulfilled") { found.push("USGS streams"); if (wt.value) fields["Water Present"] = true; } else notes.push(`Creeks and ponds: ${wt.reason?.message || "no answer"}`);
   if (bd.status === "fulfilled") {
-    found.push("USA Structures"); fields["Buildings on Map"] = bd.value;
+    found.push("USA Structures (300+ sq ft)"); fields["Buildings on Map"] = bd.value;
     if (bd.value) notes.push(`The building map shows ${bd.value === 1 ? "a building" : `${bd.value} buildings`} on this parcel: check the satellite view before you approve it.`);
   } else notes.push(`Buildings: ${bd.reason?.message || "no answer"}`);
   const util = ws.status === "fulfilled" ? ws.value : null;

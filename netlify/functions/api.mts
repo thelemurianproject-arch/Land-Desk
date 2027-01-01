@@ -21,7 +21,7 @@ import {
   textDue, textBody, sendText, toE164, todayET as todayET2, ACTIVE_STAGES, callHoursOK } from "../../lib/outreach.mts";
 import { runMail, findDueMail, mailMonthUsed } from "../../lib/mailrun.mts";
 import { parsePhones, phonesFor, markPhone } from "../../src/otherphones.js";
-import { buildingHold } from "../../src/buildings.js";
+import { buildingHold, buildingPending } from "../../src/buildings.js";
 import { FW_FIELDS, readLink, readWebsite, findBusiness, leadKey } from "../../lib/fieldwork.mts";
 import { cleanRow, dupKey, type CleanRow } from "../../lib/importlead.mts";
 import {
@@ -322,16 +322,18 @@ export default async (req: Request, context: Context) => {
         const want = new Set(owners.map((o) => o.id));
         const parcels = await list(T.parcels, { fields: ["Owner", "APN / Parcel ID", "Status", "Buildings on Map", "Facts Source", "Exit Path"] });
         const byOwner = new Map<string, any>();
-        const heldOwners = new Set<string>(); // every tract has a building waiting for your OK
+        const heldOwners = new Set<string>(); // every tract has a building: left out automatically
+        const checkingOwners = new Set<string>(); // building checks not finished yet
         for (const p of parcels) {
           if (p.fields.Status === "Dead / pass") continue;
           const oid = (p.fields.Owner || [])[0];
           if (!oid || !want.has(oid)) continue;
           if (buildingHold(p.fields)) { heldOwners.add(oid); continue; }
+          if (buildingPending(p.fields)) { checkingOwners.add(oid); continue; }
           const cur = byOwner.get(oid);
           if (!cur || (!cur.fields["APN / Parcel ID"] && p.fields["APN / Parcel ID"])) byOwner.set(oid, p);
         }
-        return json({ parcelIds: [...byOwner.values()].map((p) => p.id), held: [...heldOwners].filter((o) => !byOwner.has(o)).length });
+        return json({ parcelIds: [...byOwner.values()].map((p) => p.id), held: [...heldOwners].filter((o) => !byOwner.has(o)).length, checking: [...checkingOwners].filter((o) => !byOwner.has(o) && !heldOwners.has(o)).length });
       }
       // Check one extra number so it can be dialed from the call page.
       if (id === "number" && method === "POST") {
@@ -392,7 +394,8 @@ export default async (req: Request, context: Context) => {
           const o = ownerById.get((p.fields.Owner || [])[0]);
           const label = p.fields["Parcel Label"] || p.id;
           if (!o) { results.push({ parcelId: p.id, label, status: "Skipped", note: "No owner on this lead" }); continue; }
-          if (buildingHold(p.fields)) { results.push({ parcelId: p.id, label, status: "Skipped", note: "Building on the land. Open the lead, check it, then tap \"It's OK, keep this lead\"" }); continue; }
+          if (buildingHold(p.fields)) { results.push({ parcelId: p.id, label, status: "Skipped", note: `Left out automatically: ${buildingHold(p.fields)}` }); continue; }
+          if (buildingPending(p.fields)) { results.push({ parcelId: p.id, label, status: "Skipped", note: buildingPending(p.fields) }); continue; }
           if (o.fields["Opted Out"]) { results.push({ parcelId: p.id, label, status: "Skipped", note: "Owner opted out" }); continue; }
           if (seenOwner.has(o.id)) { results.push({ parcelId: p.id, label, status: "Skipped", note: "Same owner as another lead in this batch" }); continue; }
           if (o.fields["Skip Trace Status"] === "Clean - needs approval") { results.push({ parcelId: p.id, label, status: "Skipped", note: "Already checked, waiting for your approval" }); continue; }
